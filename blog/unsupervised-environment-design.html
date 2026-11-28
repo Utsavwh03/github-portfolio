@@ -1,0 +1,445 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Unsupervised Environment Design | Utsav Dhanuka</title>
+    <meta
+      name="description"
+      content="How regret turns environment generation into a learning signal, from PAIRED to self-play and environment-designing language models."
+    />
+    <!-- DRAFT: remove this noindex tag once the post is final. -->
+    <meta name="robots" content="noindex" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,400..800&family=Source+Serif+4:ital,opsz,wght@0,8..60,400..600;1,8..60,400&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="../style.css" />
+    <script>
+      // Apply the saved theme before first paint to avoid a flash.
+      try {
+        var t = localStorage.getItem("utsav-theme");
+        if (t === "light" || t === "dark") document.documentElement.setAttribute("data-theme", t);
+      } catch (e) {}
+    </script>
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+
+    <header class="topbar">
+      <div class="wrap topbar-inner">
+        <a class="wordmark" href="../">Utsav Dhanuka</a>
+        <nav aria-label="Primary">
+          <ul class="nav">
+            <li><a href="../#research">Research</a></li>
+            <li><a href="../#publications">Publications</a></li>
+            <li><a href="./">Writing</a></li>
+            <li><a href="../#contact">Contact</a></li>
+          </ul>
+        </nav>
+        <button id="themeToggle" class="theme-toggle" type="button" aria-label="Switch color theme">
+          <span class="theme-toggle-dot" aria-hidden="true"></span>
+          <span class="theme-toggle-label">Dark</span>
+        </button>
+      </div>
+    </header>
+
+    <main id="main">
+      <div class="wrap">
+        <article class="post">
+          <a class="post-back" href="./">&larr; All writing</a>
+
+          <header class="post-header">
+            <h1 class="post-title">Unsupervised environment design: from PAIRED to self-play for LLMs</h1>
+            <p class="post-dek">
+              If an agent is only as good as the environments it trains on, who designs the environments? A tour of
+              the idea that the curriculum can design itself, and what changes when the agent is a language model.
+            </p>
+            <p class="post-date">Utsav Dhanuka &middot; November 2026</p>
+          </header>
+
+          <div class="post-body">
+            <h2>The problem: someone has to build the training distribution</h2>
+            <p>
+              We want RL agents that are robust and transfer to tasks they have never seen. In practice that
+              usually means an engineer hand-designs a distribution of training environments: maze layouts, physics
+              parameters, task variations, math problems. Doing this by hand is slow, and it is easy to miss exactly
+              the edge cases that matter at test time.
+            </p>
+            <p>
+              The obvious alternative is to sample environments at random. Domain randomization
+              (<a href="#ref-tobin2017">Tobin et al., 2017</a>) does exactly this and works well for sim-to-real transfer:
+              if textures, lighting and physics parameters vary enough in simulation, the real world looks like just
+              another variation. But when the randomised parameters define the task itself, such as a maze layout or
+              a problem's difficulty, most random samples are either trivially easy or impossible, and neither
+              teaches the agent much. What we actually want is a distribution that tracks the agent: environments
+              that sit just beyond what it can currently do, and that move as the agent improves.
+            </p>
+            <p>
+              <strong>Unsupervised environment design (UED)</strong> treats this as a learning problem. Instead of
+              fixing the environment distribution, we train a generator that proposes environments, and we reward it
+              for proposing useful ones. The whole question is what "useful" should mean.
+            </p>
+            <p>
+              An early example is POET (<a href="#ref-wang2019">Wang et al., 2019</a>), which evolves a population of
+              environments alongside agents that solve them, and transfers agents between environments as stepping
+              stones towards harder ones. PAIRED, which introduced the term "unsupervised environment design", gave
+              the generator a principled objective.
+            </p>
+
+            <h2>Regret as the objective: PAIRED</h2>
+            <p>
+              Two natural objectives for an environment generator both fail. If the generator is rewarded for
+              environments where the agent does <em>well</em>, it learns to propose trivial ones. If it is rewarded
+              for environments where the agent does <em>badly</em> (a purely adversarial generator), it learns to
+              propose impossible ones: a maze with no path to the goal is a perfect adversarial example and a
+              useless training example.
+            </p>
+            <p>
+              PAIRED (<a href="#ref-dennis2020">Dennis et al., 2020</a>) fixes this with <strong>regret</strong>. It trains three agents: an
+              environment adversary, a <em>protagonist</em> that learns on the generated environments, and an
+              <em>antagonist</em> that is allied with the adversary. The adversary's reward is the gap between the
+              two agents:
+            </p>
+            <p class="formula">regret(&theta;) &asymp; return<sub>antagonist</sub>(&theta;) &minus; return<sub>protagonist</sub>(&theta;)</p>
+            <p>
+              The antagonist acts as a witness that the environment is solvable. If an environment is impossible,
+              the antagonist fails too and regret is zero. If it is trivial, both succeed and regret is again zero.
+              Regret is high only when the environment is solvable but the protagonist cannot solve it yet, which is
+              exactly the region where there is something to learn.
+            </p>
+            <p>
+              Because the protagonist minimises the regret that the adversary maximises, the game pushes the
+              protagonist towards a <em>minimax-regret</em> policy: one that does close to as well as possible on
+              every environment the generator can produce, rather than well on average and badly on the tail. That
+              robustness is what shows up as better zero-shot transfer to hand-designed test environments that were
+              never in training.
+            </p>
+            <p>
+              A related line of work replays rather than generates. Prioritized Level Replay
+              (<a href="#ref-jiang2021plr">Jiang et al., 2021a</a>) keeps a buffer of previously seen levels and revisits
+              the ones with the highest estimated learning potential. Replay-Guided Adversarial Environment Design
+              (<a href="#ref-jiang2021rplr">Jiang et al., 2021b</a>), often called Robust PLR, showed that this is itself a
+              form of UED: by curating completely random levels, PLR can produce novel and complex training levels,
+              and a variant that only updates the policy on curated levels inherits a robustness guarantee at Nash
+              equilibrium similar to PAIRED's. ACCEL (<a href="#ref-parkerholder2022">Parker-Holder et al., 2022</a>) then
+              makes small edits to high-regret levels so that the curriculum grows in complexity over time. The
+              buffer idea comes back below.
+            </p>
+
+            <h2>From board games to language models: self-play</h2>
+            <p>
+              Self-play is the oldest form of an automatic curriculum. In TD-Gammon
+              (<a href="#ref-tesauro1995">Tesauro, 1995</a>) and later AlphaGo (<a href="#ref-silver2016">Silver et al., 2016</a>),
+              an agent trains against copies of itself, so its opponent is always about as strong as it is. Game outcomes
+              provide the reward, and because both sides improve together, the challenge never goes stale.
+            </p>
+            <p>
+              SPIRAL (<a href="#ref-liu2025spiral">Liu et al., 2025a</a>) brings this to language models. Models play multi-turn, zero-sum games against
+              continuously improving versions of themselves, which produces a curriculum of stronger and stronger
+              opponents without any human-curated training data. The goal is to use game dynamics alone to generate
+              training signal that improves the model's general reasoning. The paper trains on TicTacToe, Kuhn Poker
+              and Simple Negotiation, and reports gains of up to 10% across eight reasoning benchmarks that contain no
+              games at all. Note that the game rules act as a fixed verifier here: what changes is the opponent, not
+              the environment.
+            </p>
+            <p>
+              Multi-agent, multi-turn RL with language models is noisy and high-variance. SPIRAL's answer is
+              <strong>role-conditioned advantage estimation (RAE)</strong>: it keeps a separate exponential moving
+              average baseline for each role in each game, so the advantage for, say, the first player is measured
+              against how the first player usually does, not against a pooled average across roles with very
+              different expected returns.
+            </p>
+
+            <h2>Grounding self-play in a corpus: SPICE</h2>
+            <p>
+              Games give self-play a fixed, trustworthy verifier, but they cover a narrow slice of what we want models
+              to reason about. The natural next step is to let the model pose its own questions on any topic. The
+              catch is that ungrounded self-play tends to stall or collapse. SPICE (<a href="#ref-liu2025spice">Liu et al., 2025b</a>) names two
+              reasons. The first is <strong>hallucination amplification</strong>: if the model invents both the
+              question and its answer, errors compound across rounds. The second is <strong>information
+              symmetry</strong>: when the question-writer and the solver know exactly the same things, the questions
+              drift towards simpler, repetitive patterns.
+            </p>
+            <p>
+              SPICE fixes both by grounding self-play in a large document corpus. A single model plays two roles
+              with shared weights:
+            </p>
+            <ul>
+              <li>
+                The <strong>Challenger</strong> reads a randomly sampled document and writes a question together
+                with a gold answer taken from that document, either as multiple choice or as a free-form answer (an
+                integer, expression or string) that can be checked automatically.
+              </li>
+              <li>
+                The <strong>Reasoner</strong> answers the question <em>without</em> seeing the document, and is
+                rewarded for matching the gold answer.
+              </li>
+            </ul>
+            <p>
+              The document fixes both problems. Anchoring the answer in real text keeps the gold labels honest, and
+              withholding the document from the Reasoner creates the information asymmetry that keeps questions
+              challenging. The corpus also brings in knowledge the model has not internalised, so the curriculum
+              does not have to come only from the model's own weights.
+            </p>
+            <p>
+              The Challenger's reward is SPICE's version of "target the learning frontier". For each valid question,
+              the Reasoner answers several times, and the Challenger is rewarded according to the
+              <em>variance</em> of the Reasoner's correctness, using a Gaussian that peaks when the pass rate is 50%:
+            </p>
+            <p class="formula">r<sub>C</sub> = exp(&minus;(Var[correct] &minus; 0.25)&sup2; / (2 &middot; 0.01))</p>
+            <p>
+              Questions the Reasoner always gets right or always gets wrong have zero variance and earn little;
+              questions it gets right about half the time earn the most. Malformed questions get a small penalty.
+              Both roles are trained jointly with role-specific advantages, the same idea as SPIRAL's per-role
+              baselines.
+            </p>
+            <p>
+              The paper reports gains of +8.9% on math and +9.8% on general reasoning benchmarks across Qwen3 and
+              OctoThinker base models. It also outperforms two ungrounded self-play baselines: R-Zero
+              (<a href="#ref-huang2025">Huang et al., 2025</a>), where a Challenger and a Solver co-evolve from the same base
+              model with no external data, and Absolute Zero (<a href="#ref-zhao2025">Zhao et al., 2025</a>), where a model
+              proposes and solves code-reasoning tasks that a code executor verifies. In its ablations, removing the corpus or freezing the Challenger both reduce the gains.
+            </p>
+            <div class="take">
+              <span class="take-label">My take</span>
+              <p>
+                SPICE's variance reward is a regret-free cousin of PAIRED's idea. It needs no antagonist and no
+                hints, just repeated sampling from the learner itself. The price is that it can only tell
+                "uncertain" apart from "solved" or "unsolved"; it cannot distinguish a question that is hard but
+                learnable from one whose gold answer is simply ambiguous.
+              </p>
+            </div>
+
+            <h2>Environments as programs: SPADE and hint-based regret</h2>
+            <p>
+              SPADE (<a href="#ref-liu2026spade">Liu et al., 2026</a>) goes a step further: instead of generating question-answer pairs, a single
+              LLM learns to <em>write whole environments</em>. In one role it is the Environment Designer, which
+              produces each environment as an executable Python program implementing a <a href="#ref-brockman2016">Gym</a>-style
+              <code>reset()</code>/<code>step()</code> interface. The transition function and the reward function
+              both live inside that program, so environments can be long-horizon and interactive rather than
+              single-turn questions. In the other role it is the Reasoning Agent, which is trained with RL to act in
+              those environments using the environment's own reward for task correctness.
+            </p>
+            <p>
+              The interesting part is how the designer is rewarded. Along with each environment, it emits a
+              <strong>privileged hint</strong>: task-relevant information such as a partial solution sketch or a key
+              structural observation. Revealing the hint makes the environment easier. The designer's reward is the
+              gap in the Reasoning Agent's return with and without the hint:
+            </p>
+            <p class="formula">regret<sub>hint</sub>(e) = return(e, with hint) &minus; return(e, without hint)</p>
+            <p>
+              This plays the same role as PAIRED's antagonist, but without a second agent: the same Reasoning Agent,
+              given privileged information, supplies the "what is achievable here" reference. The three cases read
+              naturally:
+            </p>
+            <div class="table-scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th>With hint</th>
+                    <th>Without hint</th>
+                    <th>Regret</th>
+                    <th>What it means</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td>Solves it</td>
+                    <td>Fails</td>
+                    <td>High</td>
+                    <td>At the learning frontier: worth training on</td>
+                  </tr>
+                  <tr>
+                    <td>Solves it</td>
+                    <td>Solves it</td>
+                    <td>Low</td>
+                    <td>Already mastered</td>
+                  </tr>
+                  <tr>
+                    <td>Fails</td>
+                    <td>Fails</td>
+                    <td>Low</td>
+                    <td>Intractable, even with help</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <p>
+              Why not just reward the designer with the environment's own reward? Because the designer also writes
+              the reward function. An environment can easily hand out inflated rewards for trajectories the agent
+              learns nothing from, which is reward hacking at the level of environment design. Hint-based regret
+              constrains this: an environment only scores well if it is both solvable and not yet solved.
+            </p>
+
+            <h3>Keeping the designer from collapsing</h3>
+            <p>
+              A model that generates its own training environments from its own weights tends to drift towards mode
+              collapse: repetitive templates, or re-proposing tasks the agent has already mastered. SPADE counters
+              this along two axes:
+            </p>
+            <ul>
+              <li>
+                <strong>Corpus grounding.</strong> The designer is conditioned on documents sampled from a large
+                pretraining corpus, which brings in topic and domain breadth the model would not reach on its own.
+                This is SPICE's lesson carried over from questions to environments.
+              </li>
+              <li>
+                <strong>Environment memory.</strong> A cross-episode buffer stores previously generated environments
+                along with their regret scores and tags, and surfaces high-regret ones as seeds for new variations.
+              </li>
+            </ul>
+            <p>
+              The second idea is close to Prioritized Level Replay and ACCEL from the earlier UED literature: keep
+              what sits at the frontier, and build new tasks by varying it.
+            </p>
+            <p>
+              At 30B scale, the paper reports an average gain of +5.3 across eight held-out math, science, code and
+              reasoning benchmarks over the strongest fixed-environment baseline, with further gains on multi-turn
+              tool-use benchmarks.
+            </p>
+
+            <h2>Co-evolving the harness</h2>
+            <p>
+              Co-Harness (<a href="#ref-chen2026">Chen et al., 2026</a>) asks a broader version of the same question for LLM agents: can the
+              system that generates training data improve together with the model trained on that data? Here the
+              "environment" is the agent's runtime harness, meaning its prompts, tools, skills, middleware and memory.
+              Instead of post-training under a fixed harness, Co-Harness alternates two processes. A critic model
+              analyses failed trajectories and proposes validated harness updates, then the model is fine-tuned on
+              the good trajectories the improved harness produces.
+            </p>
+            <p>
+              The loop feeds itself. A better harness surfaces cleaner trajectories, which train a stronger model,
+              which in turn exposes higher-order harness bottlenecks that were invisible under the weaker policy.
+            </p>
+            <p>
+              Seen this way, UED is one instance of a general pattern: the thing that produces the training signal
+              should itself be learning, and it should be steered by where the learner currently is.
+            </p>
+
+            <h2>Open questions</h2>
+            <div class="take">
+              <span class="take-label">My take</span>
+              <p>
+                <strong>Can the hint be gamed?</strong> Hint-based regret rewards environments that are solvable
+                with the hint and not without it. A designer could, in principle, write an environment that depends
+                on an arbitrary hidden value and then reveal that value in the hint. Regret would be high, but there
+                would be nothing transferable to learn. PAIRED's antagonist has an analogous weakness, so I'd like to
+                understand what keeps hints honest in practice.
+              </p>
+            </div>
+            <ul>
+              <li>
+                <strong>Verifying generated environments.</strong> When an environment is a program, its reward
+                function can simply be wrong. How do we catch buggy or inconsistent environments before the agent
+                trains on them?
+              </li>
+              <li>
+                <strong>Measuring diversity.</strong> Regret says whether an environment is at the frontier, not
+                whether it adds anything new. What is the right diversity measure for program-shaped environments?
+              </li>
+              <li>
+                <strong>Connection to continual learning.</strong> A frontier-tracking curriculum keeps moving, so
+                the agent keeps leaving old environments behind. Does it forget them, and should the memory buffer
+                also act as a rehearsal buffer?
+              </li>
+              <li>
+                <strong>Transfer.</strong> Self-generated curricula are appealing because they remove human
+                supervision, but the real test is still performance on tasks no generator proposed.
+              </li>
+            </ul>
+
+            <h2>References</h2>
+            <ol class="references">
+              <li id="ref-tobin2017">
+                J. Tobin, R. Fong, A. Ray, J. Schneider, W. Zaremba, P. Abbeel.
+                <a href="https://arxiv.org/abs/1703.06907" target="_blank" rel="noreferrer">Domain Randomization for Transferring Deep Neural Networks from Simulation to the Real World</a>.
+                IROS 2017.
+              </li>
+              <li id="ref-wang2019">
+                R. Wang, J. Lehman, J. Clune, K. O. Stanley.
+                <a href="https://arxiv.org/abs/1901.01753" target="_blank" rel="noreferrer">Paired Open-Ended Trailblazer (POET): Endlessly Generating Increasingly Complex and Diverse Learning Environments and Their Solutions</a>.
+                arXiv:1901.01753, 2019.
+              </li>
+              <li id="ref-dennis2020">
+                M. Dennis, N. Jaques, E. Vinitsky, A. Bayen, S. Russell, A. Critch, S. Levine.
+                <a href="https://arxiv.org/abs/2012.02096" target="_blank" rel="noreferrer">Emergent Complexity and Zero-shot Transfer via Unsupervised Environment Design</a>.
+                (PAIRED). NeurIPS 2020.
+              </li>
+              <li id="ref-jiang2021plr">
+                M. Jiang, E. Grefenstette, T. Rockt&auml;schel.
+                <a href="https://arxiv.org/abs/2010.03934" target="_blank" rel="noreferrer">Prioritized Level Replay</a>.
+                ICML 2021.
+              </li>
+              <li id="ref-jiang2021rplr">
+                M. Jiang, M. Dennis, J. Parker-Holder, J. Foerster, E. Grefenstette, T. Rockt&auml;schel.
+                <a href="https://arxiv.org/abs/2110.02439" target="_blank" rel="noreferrer">Replay-Guided Adversarial Environment Design</a>.
+                (Robust PLR). NeurIPS 2021.
+              </li>
+              <li id="ref-parkerholder2022">
+                J. Parker-Holder, M. Jiang, M. Dennis, M. Samvelyan, J. Foerster, E. Grefenstette, T. Rockt&auml;schel.
+                <a href="https://arxiv.org/abs/2203.01302" target="_blank" rel="noreferrer">Evolving Curricula with Regret-Based Environment Design</a>.
+                (ACCEL). ICML 2022.
+              </li>
+              <li id="ref-tesauro1995">
+                G. Tesauro.
+                <a href="https://doi.org/10.1145/203330.203343" target="_blank" rel="noreferrer">Temporal Difference Learning and TD-Gammon</a>.
+                Communications of the ACM 38(3), 1995.
+              </li>
+              <li id="ref-silver2016">
+                D. Silver, A. Huang, C. J. Maddison, A. Guez, L. Sifre, et al.
+                <a href="https://www.nature.com/articles/nature16961" target="_blank" rel="noreferrer">Mastering the Game of Go with Deep Neural Networks and Tree Search</a>.
+                Nature 529, 2016.
+              </li>
+              <li id="ref-liu2025spiral">
+                B. Liu, L. Guertler, S. Yu, Z. Liu, P. Qi, D. Balcells, et al.
+                <a href="https://arxiv.org/abs/2506.24119" target="_blank" rel="noreferrer">SPIRAL: Self-Play on Zero-Sum Games Incentivizes Reasoning via Multi-Agent Multi-Turn Reinforcement Learning</a>.
+                ICLR 2026.
+              </li>
+              <li id="ref-liu2025spice">
+                B. Liu, C. Jin, S. Kim, W. Yuan, W. Zhao, I. Kulikov, et al.
+                <a href="https://arxiv.org/abs/2510.24684" target="_blank" rel="noreferrer">SPICE: Self-Play In Corpus Environments Improves Reasoning</a>.
+                arXiv:2510.24684, 2025.
+              </li>
+              <li id="ref-huang2025">
+                C. Huang, W. Yu, X. Wang, H. Zhang, Z. Li, et al.
+                <a href="https://arxiv.org/abs/2508.05004" target="_blank" rel="noreferrer">R-Zero: Self-Evolving Reasoning LLM from Zero Data</a>.
+                arXiv:2508.05004, 2025.
+              </li>
+              <li id="ref-zhao2025">
+                A. Zhao, Y. Wu, Y. Yue, T. Wu, Q. Xu, et al.
+                <a href="https://arxiv.org/abs/2505.03335" target="_blank" rel="noreferrer">Absolute Zero: Reinforced Self-play Reasoning with Zero Data</a>.
+                arXiv:2505.03335, 2025.
+              </li>
+              <li id="ref-liu2026spade">
+                B. Liu, S. Yu, Y. Jiang, A. Qu, A. Zhao, Z. Liu, et al.
+                <a href="https://arxiv.org/abs/2608.19197" target="_blank" rel="noreferrer">SPADE: Self-Play in Adaptive Synthetic Executable Environments</a>.
+                arXiv:2608.19197, 2026.
+              </li>
+              <li id="ref-brockman2016">
+                G. Brockman, V. Cheung, L. Pettersson, J. Schneider, J. Schulman, et al.
+                <a href="https://arxiv.org/abs/1606.01540" target="_blank" rel="noreferrer">OpenAI Gym</a>.
+                arXiv:1606.01540, 2016.
+              </li>
+              <li id="ref-chen2026">
+                Z. Chen, T. Xiao, H. Zhu, Y. Yuan, L. Zhang, J. Wang.
+                <a href="https://arxiv.org/abs/2607.22688" target="_blank" rel="noreferrer">Co-Harness: Co-Evolving Harnesses and Model Weights for LLM Agents</a>.
+                arXiv:2607.22688, 2026.
+              </li>
+            </ol>
+          </div>
+        </article>
+      </div>
+    </main>
+
+    <footer class="footer">
+      <div class="wrap">
+        <p>&copy; <span id="year"></span> Utsav Dhanuka. Amherst, Massachusetts.</p>
+      </div>
+    </footer>
+
+    <script src="../script.js"></script>
+  </body>
+</html>
