@@ -1,0 +1,664 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Retrieval-Augmented Generation | Utsav Dhanuka</title>
+    <meta
+      name="description"
+      content="A tour of retrieval-augmented generation: embeddings, chunking, sparse and dense retrievers, reranking, vector search, structured indexes, and models that learn when to search."
+    />
+    <!-- DRAFT: remove this noindex tag once the post is final. -->
+    <meta name="robots" content="noindex" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,400..800&family=Source+Serif+4:ital,opsz,wght@0,8..60,400..600;1,8..60,400&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="../style.css" />
+    <script>
+      // Apply the saved theme before first paint to avoid a flash.
+      try {
+        var t = localStorage.getItem("utsav-theme");
+        if (t === "light" || t === "dark") document.documentElement.setAttribute("data-theme", t);
+      } catch (e) {}
+    </script>
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+
+    <header class="topbar">
+      <div class="wrap topbar-inner">
+        <a class="wordmark" href="../">Utsav Dhanuka</a>
+        <nav aria-label="Primary">
+          <ul class="nav">
+            <li><a href="../#research">Research</a></li>
+            <li><a href="../#publications">Publications</a></li>
+            <li><a href="./">Writing</a></li>
+            <li><a href="../#contact">Contact</a></li>
+          </ul>
+        </nav>
+        <button id="themeToggle" class="theme-toggle" type="button" aria-label="Switch color theme">
+          <span class="theme-toggle-dot" aria-hidden="true"></span>
+          <span class="theme-toggle-label">Dark</span>
+        </button>
+      </div>
+    </header>
+
+    <main id="main">
+      <div class="wrap">
+        <article class="post">
+          <a class="post-back" href="./">&larr; All writing</a>
+
+          <header class="post-header">
+            <h1 class="post-title">Retrieval-augmented generation, from BM25 to models that learn to search</h1>
+            <p class="post-dek">
+              A working tour of RAG: what gets embedded, how documents are chunked, how retrievers find and rank
+              evidence, and how the latest systems hand the decision of when and what to retrieve to the model
+              itself.
+            </p>
+            <p class="post-date">Utsav Dhanuka &middot; November 2026</p>
+          </header>
+
+          <div class="post-body">
+            <h2>Why retrieve at all</h2>
+            <p>
+              A language model stores what it knows in its weights. That knowledge is frozen at training time, hard
+              to inspect, and impossible to cite. Retrieval-augmented generation adds a second, non-parametric
+              memory: a searchable collection of documents that the model consults before it answers. REALM
+              (<a href="#ref-guu2020">Guu et al., 2020</a>) built retrieval into pretraining, RAG
+              (<a href="#ref-lewis2020">Lewis et al., 2020</a>) gave the pattern its name, and Fusion-in-Decoder
+              (<a href="#ref-izacard2020">Izacard &amp; Grave, 2020</a>) showed that a generator can usefully read
+              many retrieved passages at once.
+            </p>
+            <p>Almost every RAG system is some version of the same pipeline:</p>
+            <ol>
+              <li><strong>Chunk</strong> the documents into retrievable units.</li>
+              <li><strong>Represent</strong> each chunk, as sparse term weights, a dense vector, or both.</li>
+              <li><strong>Index</strong> those representations so they can be searched quickly.</li>
+              <li><strong>Retrieve</strong> candidate chunks for a query, then <strong>rerank</strong> them.</li>
+              <li><strong>Generate</strong> an answer conditioned on the top chunks.</li>
+            </ol>
+            <p>
+              Each step has its own failure modes, and most of the interesting work in RAG is about fixing one of
+              them. The rest of this post goes through the pipeline in order.
+            </p>
+
+            <h2>What gets embedded</h2>
+            <p>
+              A retriever is only as good as its representations, and "embedding" covers very different units
+              depending on the model:
+            </p>
+            <div class="table-scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Kind</th>
+                    <th>Example</th>
+                    <th>One vector per&hellip;</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td>Static word</td>
+                    <td>word2vec (<a href="#ref-mikolov2013">Mikolov et al., 2013</a>)</td>
+                    <td>word type, the same in every context</td>
+                  </tr>
+                  <tr>
+                    <td>Contextual</td>
+                    <td>BERT (<a href="#ref-devlin2018">Devlin et al., 2018</a>), RoBERTa</td>
+                    <td>token in its context</td>
+                  </tr>
+                  <tr>
+                    <td>Passage</td>
+                    <td>Sentence-BERT (<a href="#ref-reimers2019">Reimers &amp; Gurevych, 2019</a>)</td>
+                    <td>sentence or chunk</td>
+                  </tr>
+                  <tr>
+                    <td>Multimodal</td>
+                    <td>CLIP (<a href="#ref-radford2021">Radford et al., 2021</a>)</td>
+                    <td>text or image, in one shared space</td>
+                  </tr>
+                  <tr>
+                    <td>Graph</td>
+                    <td>node2vec (<a href="#ref-grover2016">Grover &amp; Leskovec, 2016</a>), GNN encoders</td>
+                    <td>node or relation</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <p>
+              Most text RAG uses passage-level embeddings, but the other rows come back later. Token-level vectors
+              power late interaction and late chunking, and graph structure powers GraphRAG.
+            </p>
+
+            <h2>Chunking: the step everyone underestimates</h2>
+            <p>
+              Before anything is embedded, documents have to be cut into pieces small enough to retrieve precisely
+              and large enough to mean something on their own. The common strategies, roughly in order of cost:
+            </p>
+            <ol>
+              <li><strong>Fixed-size chunking:</strong> split every <em>n</em> tokens, usually with some overlap.</li>
+              <li><strong>Semantic chunking:</strong> split at logical boundaries such as sentences, paragraphs or sections.</li>
+              <li><strong>Context-enriched chunking:</strong> attach metadata or a summary to each chunk.</li>
+              <li><strong>LLM-driven chunking:</strong> ask a language model where the natural breakpoints are.</li>
+            </ol>
+            <p>
+              All of these share one problem: a chunk embedded in isolation loses its document. A chunk that says
+              "revenue grew 3% over the previous quarter" is useless to a retriever if it doesn't know which company
+              and which quarter. Two recent ideas attack this from opposite ends.
+            </p>
+
+            <h3>Contextual retrieval: add the context back with an LLM</h3>
+            <p>
+              Contextual retrieval (<a href="#ref-anthropic2024">Anthropic, 2024</a>) runs a prompt like this for
+              every chunk, and prepends the answer to the chunk before embedding and indexing it:
+            </p>
+            <pre><code>{{WHOLE_DOCUMENT}}
+
+Here is the chunk we want to situate within the whole document:
+{{CHUNK_CONTENT}}
+
+Please give a short succinct context to situate this chunk within the
+overall document for the purposes of improving search retrieval of the
+chunk. Answer only with the succinct context and nothing else.</code></pre>
+            <p>
+              The generated context is typically 50&ndash;100 tokens. On Anthropic's evaluation, contextual
+              embeddings alone cut the top-20 retrieval failure rate by 35%. Adding contextual BM25 raised the
+              reduction to 49%, and reranking on top raised it to 67%, from 5.7% of queries failing to 1.9%. Calling an
+              LLM once per chunk sounds expensive, but the whole document is the same for every chunk, so prompt
+              caching brings the one-time cost to about $1.02 per million document tokens.
+            </p>
+
+            <h3>Late chunking: embed first, split later</h3>
+            <p>
+              Late chunking (<a href="#ref-gunther2024">G&uuml;nther et al., 2024</a>) reverses the usual order.
+              Instead of splitting first and embedding each chunk in isolation, it runs the whole document through
+              a long-context embedding model and splits afterwards:
+            </p>
+            <ol>
+              <li>
+                <strong>Full-document forward pass.</strong> Feed the whole document, up to the model's context
+                window, through the encoder, so that self-attention over the entire text shapes every token's
+                hidden state.
+              </li>
+              <li>
+                <strong>Keep the token vectors.</strong> Instead of pooling everything into one document vector,
+                keep the sequence of contextualised token embeddings.
+              </li>
+              <li>
+                <strong>Pool within each span.</strong> Map each chunk boundary to a token range and mean-pool the
+                tokens inside it.
+              </li>
+              <li><strong>Index</strong> each chunk vector alongside its text span.</li>
+            </ol>
+            <p>
+              The "revenue grew 3%" chunk now carries the company name in its vector, because its tokens attended
+              to the rest of the document. Late chunking needs no extra training, although the authors also propose
+              optional fine-tuning; it does require a long-context embedding model.
+            </p>
+            <div class="take">
+              <span class="take-label">My take</span>
+              <p>
+                The two methods make opposite trade-offs. Contextual retrieval spends an LLM call per chunk at
+                index time, works with any embedder, and also improves BM25, because the added context is plain
+                text. Late chunking is free at index time but only helps dense retrieval, and it can only see as far
+                as the embedder's context window. For very long documents, the two could be combined.
+              </p>
+            </div>
+
+            <h2>Retrievers: sparse, dense and hybrid</h2>
+
+            <h3>BM25: word overlap, done carefully</h3>
+            <p>
+              BM25 (<a href="#ref-robertson2009">Robertson &amp; Zaragoza, 2009</a>) is still the baseline every
+              dense retriever has to beat. Like TF-IDF, it rewards query terms that are frequent in the document and
+              rare in the corpus, but with two corrections:
+            </p>
+            <p class="formula">
+              score(q, d) = &Sigma;<sub>t &isin; q</sub> IDF(t) &middot; tf(t, d)(k<sub>1</sub> + 1) /
+              (tf(t, d) + k<sub>1</sub>(1 &minus; b + b &middot; |d| / avgdl))
+            </p>
+            <ul>
+              <li>
+                <strong>Term-frequency saturation (k<sub>1</sub>).</strong> Seeing a word once versus five times is
+                a big difference; seeing it 50 versus 55 times barely matters. BM25 caps the benefit of repetition,
+                so keyword stuffing doesn't win.
+              </li>
+              <li>
+                <strong>Length normalisation (b).</strong> Long documents shouldn't win just because they contain
+                more words.
+              </li>
+            </ul>
+            <p>
+              BM25 matches exact tokens, which is both its weakness, since it cannot match paraphrases, and its
+              strength, since it never blurs an error code like <code>ERR_CONN_RESET</code> or a person's name into
+              something merely similar. Learned sparse models such as SPLADE
+              (<a href="#ref-formal2021">Formal et al., 2021</a>) keep BM25's inverted-index efficiency but learn
+              term weights and expansion terms with a transformer.
+            </p>
+
+            <h3>Dense Passage Retrieval</h3>
+            <p>
+              Dense Passage Retrieval (<a href="#ref-karpukhin2020">Karpukhin et al., 2020</a>) maps questions and
+              passages into the same vector space, so that a question lands close to the passages that answer it.
+              It uses a dual encoder: one encoder for queries, one for passages, and a dot product between them.
+            </p>
+            <p class="formula">sim(q, p) = E<sub>Q</sub>(q)<sup>&#8868;</sup> E<sub>P</sub>(p)</p>
+            <p>
+              Because the passage encoder never sees the query, every passage can be encoded offline, and retrieval
+              becomes nearest-neighbour search. Training uses (question, positive passage) pairs plus negatives,
+              with a contrastive loss:
+            </p>
+            <p class="formula">
+              L = &minus;log [ e<sup>sim(q, p<sup>+</sup>)</sup> / ( e<sup>sim(q, p<sup>+</sup>)</sup> +
+              &Sigma;<sub>j</sub> e<sup>sim(q, p<sub>j</sub><sup>&minus;</sup>)</sup> ) ]
+            </p>
+            <p>
+              The choice of negatives matters a lot. DPR's best setup uses the other questions' positives in the
+              same mini-batch as cheap negatives, plus one BM25 hard negative per question: a passage that shares
+              words with the question but doesn't answer it. On Natural Questions, this beat BM25 on top-20
+              retrieval accuracy by 78.4% to 59.1%.
+            </p>
+
+            <h3>Hybrid search and Reciprocal Rank Fusion</h3>
+            <p>
+              Most production systems run both. Embeddings capture meaning, so "how do I fix a slow app" matches
+              "performance optimization", while BM25 catches the exact terms that embeddings blur. The two ranked
+              lists are usually merged with Reciprocal Rank Fusion
+              (<a href="#ref-cormack2009">Cormack et al., 2009</a>), which uses only each document's rank in each list:
+            </p>
+            <p class="formula">RRF(d) = &Sigma;<sub>i</sub> 1 / (k + rank<sub>i</sub>(d))</p>
+            <p>
+              The constant <em>k</em>, commonly set to 60, damps the influence of the very top ranks. Because RRF
+              ignores the raw scores, it sidesteps the problem that BM25 scores and cosine similarities live on
+              completely different scales.
+            </p>
+
+            <h2>Reranking and late interaction</h2>
+            <p>
+              Retrieval has to be fast over millions of chunks; reranking only has to be accurate over a few
+              dozen. That split leads to two architectures:
+            </p>
+            <ul>
+              <li>
+                <strong>Bi-encoder (retrieval).</strong> The query and passage are encoded separately, so passage
+                vectors can be precomputed. This is fast, but the query and passage never attend to each other.
+              </li>
+              <li>
+                <strong>Cross-encoder (reranking).</strong> The query and passage go through the model together,
+                with full attention across both. This is much more accurate, but nothing can be precomputed, so it
+                only runs on the top candidates.
+              </li>
+            </ul>
+            <p>
+              <strong>Late interaction</strong> sits in between. ColBERT
+              (<a href="#ref-khattab2020">Khattab &amp; Zaharia, 2020</a>) encodes the query and each document
+              independently, like a bi-encoder, but keeps a vector for every token instead of pooling them into
+              one. Document token vectors are computed and indexed offline. At query time, each query token is
+              matched with its most similar document token, and those maximum similarities are summed:
+            </p>
+            <p class="formula">score(q, d) = &Sigma;<sub>i &isin; q</sub> max<sub>j &isin; d</sub> q<sub>i</sub> &middot; d<sub>j</sub></p>
+            <p>
+              This MaxSim operator lets individual query terms find their own matches, which recovers much of a
+              cross-encoder's precision while keeping documents precomputable. The cost is storage: one vector per
+              token instead of one per chunk. ColBERTv2 (<a href="#ref-santhanam2021">Santhanam et al., 2021</a>)
+              uses residual compression and denoised supervision to cut that footprint by 6&ndash;10&times;
+              while improving quality.
+            </p>
+
+            <h2>Vector search at scale</h2>
+            <p>
+              Given a query vector, the index has to return the top-<em>k</em> of <em>N</em> chunk vectors. Exact
+              search is a brute-force scan costing O(N &middot; d) per query, which is too slow at scale.
+              Approximate nearest neighbour (ANN) methods trade a little recall for a lot of speed:
+            </p>
+            <ul>
+              <li>
+                <strong>Inverted file index (IVF):</strong> cluster the vectors, and at query time scan only the
+                clusters whose centroids are nearest to the query.
+              </li>
+              <li>
+                <strong>Product quantization (PQ)</strong> (<a href="#ref-jegou2011">J&eacute;gou et al., 2011</a>):
+                split each vector into sub-vectors and replace each with the ID of its nearest codeword, compressing
+                a vector into a few bytes.
+              </li>
+              <li>
+                <strong>HNSW</strong> (<a href="#ref-malkov2016">Malkov &amp; Yashunin, 2016</a>): build a
+                multi-layer proximity graph, and search by greedy descent from a sparse top layer to the dense
+                bottom one.
+              </li>
+            </ul>
+            <p>
+              Libraries such as Faiss (<a href="#ref-johnson2017">Johnson et al., 2017</a>) combine these, for
+              example IVF with PQ, to search billions of vectors.
+            </p>
+
+            <h2>Beyond flat chunks: trees and graphs</h2>
+            <p>
+              Some questions don't live in any single chunk. "What is this book's central theme?" needs a
+              representation of the whole, not its best-matching paragraph.
+            </p>
+
+            <h3>RAPTOR: a tree of summaries</h3>
+            <p>
+              RAPTOR (<a href="#ref-sarthi2024">Sarthi et al., 2024</a>) builds a tree bottom-up. It embeds the
+              chunks, clusters them (soft clustering with Gaussian mixture models, after UMAP dimensionality
+              reduction), summarises each cluster with an LLM, then embeds and clusters the summaries, and repeats.
+              At query time, a detail question matches a leaf and a thematic question matches a higher node. The
+              best-performing variant "collapses" the tree and searches all levels at once, up to a token budget.
+              With GPT-4, RAPTOR improved the best reported accuracy on the QuALITY long-document benchmark by 20%
+              absolute.
+            </p>
+
+            <h3>GraphRAG: communities instead of clusters</h3>
+            <p>
+              GraphRAG (<a href="#ref-edge2024">Edge et al., 2024</a>) builds a knowledge graph instead of a tree.
+              An LLM extracts entities, relationships and claims from every chunk. The graph is partitioned
+              hierarchically into communities of closely related entities with the Leiden algorithm, and each
+              community gets an LLM-written summary. A question is answered map-reduce style: each community summary
+              produces a partial answer with a helpfulness score, and the highest-scoring partial answers are
+              combined into a final one. It targets "global sensemaking" questions over a whole corpus, such as
+              "what are the main themes in this dataset?", where it gives more comprehensive and diverse answers
+              than conventional vector RAG, as judged by an LLM.
+            </p>
+
+            <h2>Fixing the query, and the context</h2>
+            <p>
+              Two smaller ideas address the two ends of the pipeline. On the query side, HyDE
+              (<a href="#ref-gao2022">Gao et al., 2022</a>) observes that a short question and a long answer
+              passage look quite different to an encoder. So it asks an LLM to write a hypothetical answer first,
+              possibly with made-up details, embeds that, and retrieves real documents near it. The embedding keeps
+              the answer's shape and drops most of the invented specifics.
+            </p>
+            <p>
+              On the generation side, retrieving the right passage isn't enough if the model ignores it. "Lost in
+              the Middle" (<a href="#ref-liu2023">Liu et al., 2023</a>) found that models use relevant information
+              best when it sits at the beginning or end of the context, and significantly worse when it sits in
+              the middle, even in long-context models. The order in which retrieved chunks are placed in the prompt
+              is therefore a real design decision.
+            </p>
+
+            <h2>Letting the model decide when to retrieve</h2>
+            <p>
+              Everything so far is a fixed pipeline: retrieve once, then generate. The most interesting recent work
+              makes retrieval part of the model's own behaviour.
+            </p>
+
+            <h3>Self-RAG: learned reflection tokens</h3>
+            <p>
+              Self-RAG (<a href="#ref-asai2023">Asai et al., 2023</a>) trains a single model to decide when to
+              retrieve and to critique what it retrieved and wrote, by emitting special reflection tokens as part of
+              its normal output:
+            </p>
+            <div class="table-scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Token</th>
+                    <th>Question it answers</th>
+                    <th>Values</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td><strong>Retrieve</strong></td>
+                    <td>Should I retrieve now?</td>
+                    <td>yes, no, continue</td>
+                  </tr>
+                  <tr>
+                    <td><strong>IsRel</strong></td>
+                    <td>Is this passage relevant to the question?</td>
+                    <td>relevant, irrelevant</td>
+                  </tr>
+                  <tr>
+                    <td><strong>IsSup</strong></td>
+                    <td>Does the passage support what I just wrote?</td>
+                    <td>fully, partially, no support</td>
+                  </tr>
+                  <tr>
+                    <td><strong>IsUse</strong></td>
+                    <td>Is the overall response useful?</td>
+                    <td>1&ndash;5</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <p>
+              Training happens in two stages. First, GPT-4 labels a smaller set of (input, passage, output) triples
+              with reflection tokens, and those labels are distilled into a standalone critic model. The critic
+              then annotates a large instruction-following and knowledge-intensive dataset offline, inserting
+              reflection tokens and retrieved passages inline. The generator is trained on this augmented data with
+              ordinary next-token prediction, so it learns both when to emit critique tokens and how to condition
+              on them.
+            </p>
+            <p>
+              Corrective RAG (<a href="#ref-yan2024">Yan et al., 2024</a>) takes a lighter-weight route: a small
+              fine-tuned evaluator scores the retrieved documents. If at least one looks relevant, the documents are
+              refined and kept; if none do, they are discarded and a web search is run instead; in ambiguous cases,
+              both sources are used.
+            </p>
+
+            <h3>Toolformer: retrieval as a tool call</h3>
+            <p>
+              Toolformer (<a href="#ref-schick2023">Schick et al., 2023</a>) asks how a model can learn to call
+              tools, including search, without human-labelled tool use. Given a few demonstrations per tool, the
+              model proposes places in ordinary text to insert a call, along with its arguments. Each candidate
+              call is executed, and kept only if seeing its result makes the document's actual continuation
+              noticeably easier to predict than either no call or the call without its result. The model is then
+              fine-tuned on text with the surviving calls and results inserted. At inference time, decoding pauses
+              when the model emits a call, the tool runs, and generation resumes with the result in context.
+            </p>
+
+            <h3>Search-R1: learning to search with RL</h3>
+            <p>
+              Search-R1 (<a href="#ref-jin2025">Jin et al., 2025</a>) drops the supervision altogether and trains
+              the search behaviour with reinforcement learning (PPO or GRPO). The model interleaves reasoning
+              (<code>&lt;think&gt;</code>) with search queries (<code>&lt;search&gt;</code>), reads the results, and
+              searches again as often as it needs before answering. The only reward is whether the final answer
+              matches exactly; there are no critique labels and no learned reward model.
+            </p>
+            <p>
+              One detail matters a lot: retrieved text is <strong>masked out of the policy-gradient loss</strong>.
+              The model didn't write those tokens, it only received them from the environment, so it shouldn't be
+              trained to produce them. Multi-hop behaviour and query reformulation then emerge from trial and
+              error. With Qwen2.5-7B, the paper reports an average improvement of about 41% over plain RAG, and 24%
+              over its strongest baseline.
+            </p>
+            <div class="take">
+              <span class="take-label">My take</span>
+              <p>
+                The progression from Self-RAG to Search-R1 is a progression from imitation to reinforcement
+                learning. Once search is an action in an environment, the hard questions are the RL ones: credit
+                assignment across many search calls, exploration of queries the model wouldn't try by default, and
+                rewards richer than exact match on the final answer. A good search, it seems to me, should be
+                rewarded even when the final answer is wrong for other reasons.
+              </p>
+            </div>
+
+            <h2>Evaluating a RAG system</h2>
+            <p>
+              Because RAG has two halves, a single end-to-end accuracy number hides where things go wrong. It helps
+              to measure the retriever (did the right chunks make it into the top <em>k</em>?) separately from the
+              generator (is the answer faithful to the retrieved context, and does it actually answer the
+              question?). Frameworks such as Ragas (<a href="#ref-es2023">Es et al., 2023</a>) automate this
+              reference-free, using an LLM to judge faithfulness, answer relevance and context relevance.
+            </p>
+
+            <h2>Open questions</h2>
+            <ul>
+              <li>
+                <strong>Long context versus retrieval.</strong> As context windows grow, when is it better to put
+                the whole corpus in context than to retrieve from it? "Lost in the Middle" suggests that more
+                context is not the same as better use of context.
+              </li>
+              <li>
+                <strong>Where should structure live?</strong> RAPTOR and GraphRAG spend heavy LLM compute at index
+                time to build structure. Agentic retrievers like Search-R1 build it on the fly at query time.
+                Which wins likely depends on how often the corpus changes and how often it is queried.
+              </li>
+              <li>
+                <strong>Training retrievers and generators together.</strong> Most systems train the retriever
+                and the generator separately. Methods like Search-R1 train the policy that searches but leave the
+                retriever fixed. Co-adapting both is still largely open.
+              </li>
+            </ul>
+
+            <h2>References</h2>
+            <ol class="references">
+              <li id="ref-guu2020">
+                K. Guu, K. Lee, Z. Tung, P. Pasupat, M.-W. Chang.
+                <a href="https://arxiv.org/abs/2002.08909" target="_blank" rel="noreferrer">REALM: Retrieval-Augmented Language Model Pre-Training</a>.
+                arXiv:2002.08909, 2020.
+              </li>
+              <li id="ref-lewis2020">
+                P. Lewis, E. Perez, A. Piktus, F. Petroni, V. Karpukhin, et al.
+                <a href="https://arxiv.org/abs/2005.11401" target="_blank" rel="noreferrer">Retrieval-Augmented Generation for Knowledge-Intensive NLP Tasks</a>.
+                NeurIPS 2020.
+              </li>
+              <li id="ref-izacard2020">
+                G. Izacard, E. Grave.
+                <a href="https://arxiv.org/abs/2007.01282" target="_blank" rel="noreferrer">Leveraging Passage Retrieval with Generative Models for Open Domain Question Answering</a>
+                (Fusion-in-Decoder). arXiv:2007.01282, 2020.
+              </li>
+              <li id="ref-mikolov2013">
+                T. Mikolov, K. Chen, G. Corrado, J. Dean.
+                <a href="https://arxiv.org/abs/1301.3781" target="_blank" rel="noreferrer">Efficient Estimation of Word Representations in Vector Space</a>.
+                arXiv:1301.3781, 2013.
+              </li>
+              <li id="ref-devlin2018">
+                J. Devlin, M.-W. Chang, K. Lee, K. Toutanova.
+                <a href="https://arxiv.org/abs/1810.04805" target="_blank" rel="noreferrer">BERT: Pre-training of Deep Bidirectional Transformers for Language Understanding</a>.
+                arXiv:1810.04805, 2018.
+              </li>
+              <li id="ref-reimers2019">
+                N. Reimers, I. Gurevych.
+                <a href="https://arxiv.org/abs/1908.10084" target="_blank" rel="noreferrer">Sentence-BERT: Sentence Embeddings using Siamese BERT-Networks</a>.
+                EMNLP 2019.
+              </li>
+              <li id="ref-radford2021">
+                A. Radford, J. W. Kim, C. Hallacy, A. Ramesh, G. Goh, et al.
+                <a href="https://arxiv.org/abs/2103.00020" target="_blank" rel="noreferrer">Learning Transferable Visual Models From Natural Language Supervision</a>
+                (CLIP). arXiv:2103.00020, 2021.
+              </li>
+              <li id="ref-grover2016">
+                A. Grover, J. Leskovec.
+                <a href="https://arxiv.org/abs/1607.00653" target="_blank" rel="noreferrer">node2vec: Scalable Feature Learning for Networks</a>.
+                KDD 2016.
+              </li>
+              <li id="ref-anthropic2024">
+                Anthropic.
+                <a href="https://www.anthropic.com/news/contextual-retrieval" target="_blank" rel="noreferrer">Introducing Contextual Retrieval</a>.
+                September 2024.
+              </li>
+              <li id="ref-gunther2024">
+                M. G&uuml;nther, I. Mohr, D. J. Williams, B. Wang, H. Xiao.
+                <a href="https://arxiv.org/abs/2409.04701" target="_blank" rel="noreferrer">Late Chunking: Contextual Chunk Embeddings Using Long-Context Embedding Models</a>.
+                arXiv:2409.04701, 2024.
+              </li>
+              <li id="ref-robertson2009">
+                S. Robertson, H. Zaragoza.
+                <a href="https://doi.org/10.1561/1500000019" target="_blank" rel="noreferrer">The Probabilistic Relevance Framework: BM25 and Beyond</a>.
+                Foundations and Trends in Information Retrieval, 2009.
+              </li>
+              <li id="ref-formal2021">
+                T. Formal, B. Piwowarski, S. Clinchant.
+                <a href="https://arxiv.org/abs/2107.05720" target="_blank" rel="noreferrer">SPLADE: Sparse Lexical and Expansion Model for First Stage Ranking</a>.
+                SIGIR 2021.
+              </li>
+              <li id="ref-karpukhin2020">
+                V. Karpukhin, B. O&#287;uz, S. Min, P. Lewis, L. Wu, et al.
+                <a href="https://arxiv.org/abs/2004.04906" target="_blank" rel="noreferrer">Dense Passage Retrieval for Open-Domain Question Answering</a>.
+                EMNLP 2020.
+              </li>
+              <li id="ref-cormack2009">
+                G. V. Cormack, C. L. A. Clarke, S. B&uuml;ttcher.
+                <a href="https://doi.org/10.1145/1571941.1572114" target="_blank" rel="noreferrer">Reciprocal Rank Fusion Outperforms Condorcet and Individual Rank Learning Methods</a>.
+                SIGIR 2009.
+              </li>
+              <li id="ref-khattab2020">
+                O. Khattab, M. Zaharia.
+                <a href="https://arxiv.org/abs/2004.12832" target="_blank" rel="noreferrer">ColBERT: Efficient and Effective Passage Search via Contextualized Late Interaction over BERT</a>.
+                SIGIR 2020.
+              </li>
+              <li id="ref-santhanam2021">
+                K. Santhanam, O. Khattab, J. Saad-Falcon, C. Potts, M. Zaharia.
+                <a href="https://arxiv.org/abs/2112.01488" target="_blank" rel="noreferrer">ColBERTv2: Effective and Efficient Retrieval via Lightweight Late Interaction</a>.
+                NAACL 2022.
+              </li>
+              <li id="ref-jegou2011">
+                H. J&eacute;gou, M. Douze, C. Schmid.
+                <a href="https://doi.org/10.1109/TPAMI.2010.57" target="_blank" rel="noreferrer">Product Quantization for Nearest Neighbor Search</a>.
+                IEEE TPAMI 33(1), 2011.
+              </li>
+              <li id="ref-malkov2016">
+                Y. A. Malkov, D. A. Yashunin.
+                <a href="https://arxiv.org/abs/1603.09320" target="_blank" rel="noreferrer">Efficient and Robust Approximate Nearest Neighbor Search Using Hierarchical Navigable Small World Graphs</a>.
+                arXiv:1603.09320, 2016.
+              </li>
+              <li id="ref-johnson2017">
+                J. Johnson, M. Douze, H. J&eacute;gou.
+                <a href="https://arxiv.org/abs/1702.08734" target="_blank" rel="noreferrer">Billion-scale Similarity Search with GPUs</a>
+                (Faiss). arXiv:1702.08734, 2017.
+              </li>
+              <li id="ref-sarthi2024">
+                P. Sarthi, S. Abdullah, A. Tuli, S. Khanna, A. Goldie, et al.
+                <a href="https://arxiv.org/abs/2401.18059" target="_blank" rel="noreferrer">RAPTOR: Recursive Abstractive Processing for Tree-Organized Retrieval</a>.
+                arXiv:2401.18059, 2024.
+              </li>
+              <li id="ref-edge2024">
+                D. Edge, H. Trinh, N. Cheng, J. Bradley, A. Chao, et al.
+                <a href="https://arxiv.org/abs/2404.16130" target="_blank" rel="noreferrer">From Local to Global: A Graph RAG Approach to Query-Focused Summarization</a>.
+                arXiv:2404.16130, 2024.
+              </li>
+              <li id="ref-gao2022">
+                L. Gao, X. Ma, J. Lin, J. Callan.
+                <a href="https://arxiv.org/abs/2212.10496" target="_blank" rel="noreferrer">Precise Zero-Shot Dense Retrieval without Relevance Labels</a>
+                (HyDE). arXiv:2212.10496, 2022.
+              </li>
+              <li id="ref-liu2023">
+                N. F. Liu, K. Lin, J. Hewitt, A. Paranjape, M. Bevilacqua, et al.
+                <a href="https://arxiv.org/abs/2307.03172" target="_blank" rel="noreferrer">Lost in the Middle: How Language Models Use Long Contexts</a>.
+                TACL 2023.
+              </li>
+              <li id="ref-asai2023">
+                A. Asai, Z. Wu, Y. Wang, A. Sil, H. Hajishirzi.
+                <a href="https://arxiv.org/abs/2310.11511" target="_blank" rel="noreferrer">Self-RAG: Learning to Retrieve, Generate, and Critique through Self-Reflection</a>.
+                arXiv:2310.11511, 2023.
+              </li>
+              <li id="ref-yan2024">
+                S.-Q. Yan, J.-C. Gu, Y. Zhu, Z.-H. Ling.
+                <a href="https://arxiv.org/abs/2401.15884" target="_blank" rel="noreferrer">Corrective Retrieval Augmented Generation</a>.
+                arXiv:2401.15884, 2024.
+              </li>
+              <li id="ref-schick2023">
+                T. Schick, J. Dwivedi-Yu, R. Dess&igrave;, R. Raileanu, M. Lomeli, et al.
+                <a href="https://arxiv.org/abs/2302.04761" target="_blank" rel="noreferrer">Toolformer: Language Models Can Teach Themselves to Use Tools</a>.
+                arXiv:2302.04761, 2023.
+              </li>
+              <li id="ref-jin2025">
+                B. Jin, H. Zeng, Z. Yue, J. Yoon, S. Arik, et al.
+                <a href="https://arxiv.org/abs/2503.09516" target="_blank" rel="noreferrer">Search-R1: Training LLMs to Reason and Leverage Search Engines with Reinforcement Learning</a>.
+                arXiv:2503.09516, 2025.
+              </li>
+              <li id="ref-es2023">
+                S. Es, J. James, L. Espinosa-Anke, S. Schockaert.
+                <a href="https://arxiv.org/abs/2309.15217" target="_blank" rel="noreferrer">Ragas: Automated Evaluation of Retrieval Augmented Generation</a>.
+                arXiv:2309.15217, 2023.
+              </li>
+            </ol>
+          </div>
+        </article>
+      </div>
+    </main>
+
+    <footer class="footer">
+      <div class="wrap">
+        <p>&copy; <span id="year"></span> Utsav Dhanuka. Amherst, Massachusetts.</p>
+      </div>
+    </footer>
+
+    <script src="../script.js"></script>
+  </body>
+</html>
