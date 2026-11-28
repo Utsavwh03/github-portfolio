@@ -294,7 +294,7 @@ nav {
   color: var(--paper);
 }
 
-/* Portrait: photo on an offset graph-paper card, echoing the experiment figure */
+/* Portrait: photo on an offset graph-paper card, echoing the graph-paper motif */
 .portrait {
   position: relative;
   margin: 0;
@@ -344,25 +344,25 @@ nav {
   box-shadow: 0 1px 0 var(--rule), 0 18px 40px -24px rgba(24, 32, 43, 0.45);
 }
 
-/* The experiment chamber */
-.experiment {
+/* HExA overview figure (animated SVG from the HExA project page) */
+.hexa-fig {
   margin: 1.5rem 0;
-  background-color: var(--panel);
-  background-image: linear-gradient(var(--grid) 1px, transparent 1px),
-    linear-gradient(90deg, var(--grid) 1px, transparent 1px);
-  background-size: 24px 24px;
   border: 1px solid var(--rule);
   border-radius: 14px;
   overflow: hidden;
+  background: var(--panel);
 }
 
-.experiment canvas {
+.hexa-fig .teaser-anim,
+.hexa-fig #teaser-static {
   display: block;
   width: 100%;
-  aspect-ratio: 16 / 10;
+  height: auto;
+  background: #ffffff;
+  padding: 0.75rem;
 }
 
-.experiment figcaption {
+.hexa-fig figcaption {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -373,6 +373,51 @@ nav {
   color: var(--graphite);
   background: var(--panel);
 }
+
+.teaser-controls {
+  display: flex;
+  flex-shrink: 0;
+  gap: 0.5rem;
+}
+
+.teaser-controls[hidden],
+.teaser-anim[hidden],
+#teaser-static[hidden] {
+  display: none;
+}
+
+/* SVG internals: the diagram keeps its own paper-figure palette on a white card */
+.tz-svg { display: block; width: 100%; height: auto; font-family: var(--serif); }
+.tz-svg text { fill: #222; }
+.tz-t10 { font-size: 10px; } .tz-t11 { font-size: 11px; } .tz-t12 { font-size: 12px; }
+.tz-t13 { font-size: 13px; } .tz-t14 { font-size: 14px; } .tz-t15 { font-size: 15px; } .tz-t16 { font-size: 18px; }
+.tz-t14b { font-size: 14px; font-weight: 700; }
+.tz-red { fill: #d33 !important; }
+.tz-muted { fill: #666 !important; }
+.tz-mono { font-family: var(--serif); font-style: italic; }
+.tz-title { font-size: 15px; font-weight: 700; }
+.tz-status { font-size: 13.5px; font-family: var(--display); fill: #2b47c9 !important; }
+.tz-sub { font-size: 72%; }
+.tz-nochip { display: none; }
+.tz-arrow { stroke: #222; stroke-width: 1.4; }
+.tz-arrow-thin { stroke-width: 1.1; }
+.tz-cell { opacity: 0.12; transition: opacity 0.25s ease, transform 0.25s ease; }
+.tz-cell.on { opacity: 1; }
+.tz-legend .tz-cell { opacity: 1; }
+.tz-legend .tz-chip { display: none; }
+.tz-chip { opacity: 0; transition: opacity 0.3s ease; }
+.tz-chip.on { opacity: 1; }
+.tz-skill { fill: #fff; stroke: #b9b2e3; stroke-dasharray: 3 2; transition: fill 0.35s ease, stroke 0.35s ease; }
+.tz-skill.on { fill: #f7b8cf; stroke: #d6457f; stroke-dasharray: none; }
+.tz-kb > rect:first-child { transition: stroke-width 0.3s ease; }
+.tz-kb.on > rect:first-child { stroke-width: 4; }
+.tz-cbank, .tz-synth, .tz-bsyn { opacity: 0.25; transition: opacity 0.35s ease; }
+.tz-cbank.on, .tz-synth.on, .tz-bsyn.on { opacity: 1; }
+.tz-dim { opacity: 0.35; transition: opacity 0.4s ease; }
+.tz-form rect { fill: #f7f7f7; stroke: #e2e2e2; stroke-width: 1.2; transition: fill 0.3s ease, stroke 0.3s ease; }
+.tz-form { opacity: 0.55; transition: opacity 0.3s ease; }
+.tz-form.on { opacity: 1; }
+.tz-form.on rect { fill: #eaf1fd; stroke: #2b47c9; stroke-width: 2; }
 
 .replay {
   flex-shrink: 0;
@@ -1011,7 +1056,7 @@ nav {
     min-height: 0;
   }
 
-  .experiment figcaption {
+  .hexa-fig figcaption {
     flex-direction: column;
     align-items: flex-start;
   }

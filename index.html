@@ -188,12 +188,16 @@
                 models score 0% zero-shot.
               </p>
 
-              <figure class="experiment" aria-labelledby="experiment-caption">
-                <canvas id="experimentCanvas" role="img"
-                  aria-label="Animated diagram: a projectile is launched five times. The first lands past the target, the second short of it, and each later attempt bisects the gap until the fifth lands on the target."></canvas>
-                <figcaption id="experiment-caption">
-                  <span>The catapult task in miniature: overshoot, undershoot, bisect, commit. HExA stores lessons like "bisect rather than iterate" as skills, so later episodes start from what earlier ones learned.</span>
-                  <button id="replayBtn" class="replay" type="button">Replay</button>
+              <figure class="hexa-fig">
+                <div id="teaser-anim" class="teaser-anim" hidden></div>
+                <img id="teaser-static" src="hexa/hexa_final.png" width="1918" height="712"
+                  alt="Overview of the HExA framework: (a) ReAct, (b) HExA meta-episodes building a skill bank, (c) skill transfer to unseen harder tasks" />
+                <figcaption>
+                  <span>(a) ReAct solves every episode from scratch. (b) HExA runs rounds of episodes, and after each round an evolver distills the trajectories into a skill bank that conditions the next round. (c) Banks from several tasks are synthesized into one bank for zero-shot transfer to a harder, unseen task.</span>
+                  <span id="teaser-controls" class="teaser-controls" hidden>
+                    <button type="button" id="teaser-play" class="replay">Pause</button>
+                    <button type="button" id="teaser-view" class="replay">Show static figure</button>
+                  </span>
                 </figcaption>
               </figure>
 
@@ -386,5 +390,6 @@
     </footer>
 
     <script src="script.js"></script>
+    <script src="hexa/hexa_teaser.js" defer></script>
   </body>
 </html>
