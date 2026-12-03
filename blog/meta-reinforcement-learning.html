@@ -1,0 +1,412 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Meta-Reinforcement Learning | Utsav Dhanuka</title>
+    <meta
+      name="description"
+      content="From multi-task RL to meta-RL: inner and outer loops, MAML versus RL², which parameters adapt, and meta-RL as a POMDP over hidden tasks."
+    />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,400..800&family=Source+Serif+4:ital,opsz,wght@0,8..60,400..600;1,8..60,400&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="../style.css" />
+    <script>
+      // Apply the saved theme before first paint to avoid a flash.
+      try {
+        var t = localStorage.getItem("utsav-theme");
+        if (t === "light" || t === "dark") document.documentElement.setAttribute("data-theme", t);
+      } catch (e) {}
+    </script>
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+
+    <header class="topbar">
+      <div class="wrap topbar-inner">
+        <a class="wordmark" href="../">Utsav Dhanuka</a>
+        <nav aria-label="Primary">
+          <ul class="nav">
+            <li><a href="../#research">Research</a></li>
+            <li><a href="../#publications">Publications</a></li>
+            <li><a href="./">Writing</a></li>
+            <li><a href="../#contact">Contact</a></li>
+          </ul>
+        </nav>
+        <button id="themeToggle" class="theme-toggle" type="button" aria-label="Switch color theme">
+          <span class="theme-toggle-dot" aria-hidden="true"></span>
+          <span class="theme-toggle-label">Dark</span>
+        </button>
+      </div>
+    </header>
+
+    <main id="main">
+      <div class="wrap">
+        <article class="post">
+          <a class="post-back" href="./">&larr; All writing</a>
+
+          <header class="post-header">
+            <h1 class="post-title">Meta-reinforcement learning: learning how to learn from experience</h1>
+            <p class="post-dek">
+              Deep RL is data-hungry, and what it learns rarely transfers. Meta-RL treats the learning algorithm
+              itself as something to learn. Here is how that idea grows out of multi-task RL, and the main ways to
+              build it.
+            </p>
+            <p class="post-date">Utsav Dhanuka &middot; December 2026 &middot; Work in progress</p>
+          </header>
+
+          <div class="post-body">
+            <h2>From one task to many: multi-task RL</h2>
+            <p>
+              Standard RL trains one policy for one task, from scratch, every time. Multi-task RL asks three
+              questions instead:
+            </p>
+            <ol>
+              <li>Can we train one generalist policy that does many tasks, not just one?</li>
+              <li>
+                Can tasks that share underlying structure share knowledge, so that each one needs less data?
+              </li>
+              <li>Can the result adapt quickly, or even zero-shot, to a new task?</li>
+            </ol>
+            <p>
+              Different tasks can be thought of as different MDPs. To let one policy handle all of them, we give it
+              a task identifier <em>z<sub>i</sub></em> alongside the ordinary state
+              <em>s&#772;</em>, so the state becomes <em>s</em> = (<em>s&#772;</em>, <em>z<sub>i</sub></em>) and the
+              policy changes from &pi;<sub>&theta;</sub>(a | <em>s&#772;</em>) to
+              &pi;<sub>&theta;</sub>(a | <em>s&#772;</em>, <em>z<sub>i</sub></em>).
+            </p>
+            <p>There are two complementary ways to make tasks help each other:</p>
+            <div class="table-scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Weight sharing</th>
+                    <th>Data sharing</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td>Train one network on all tasks, conditioned on <em>z<sub>i</sub></em>.</td>
+                    <td>
+                      Add data collected for one task to the replay buffer of another, by relabelling its reward and
+                      task identifier.
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <p>
+              Data sharing works because a transition (<em>s</em>, <em>a</em>, <em>s&prime;</em>) collected while
+              doing task <em>T<sub>i</sub></em> is still a valid transition for task <em>T<sub>j</sub></em>, as
+              long as the tasks share dynamics. Only its reward is wrong, and the reward can be recomputed. Hindsight
+              Experience Replay (<a href="#ref-andrychowicz2017">Andrychowicz et al., 2017</a>) is the best-known
+              case: a trajectory that failed to reach goal <em>g</em> is relabelled as a success for whichever goal
+              it actually reached.
+            </p>
+
+            <h2>Three ways to transfer</h2>
+            <p>It helps to place meta-learning among the other ways of reusing experience:</p>
+            <ol>
+              <li>
+                <strong>Forward transfer.</strong> Train on a source task, then fine-tune on a target task. This
+                only works if the source and target are similar.
+              </li>
+              <li>
+                <strong>Multi-task transfer.</strong> Train on many tasks, then transfer to a new one. For zero-shot
+                transfer, the task descriptor <em>z<sub>i</sub></em> has to capture the structure of the task.
+              </li>
+              <li>
+                <strong>Meta-learning.</strong> Learn <em>to learn</em> on many tasks. Unlike multi-task transfer,
+                it accounts during training for the fact that we will be adapting to a new task, and the "task
+                descriptor" is simply a few examples of experience, provided in context.
+              </li>
+            </ol>
+            <p>
+              Options 2 and 3 share one requirement: the target task has to resemble the distribution of training
+              tasks.
+            </p>
+
+            <h2>What meta-RL actually learns</h2>
+            <p>
+              Meta-RL runs a slow, sample-inefficient learning process over many tasks, called the <strong>outer
+              loop</strong> or meta-training. Its product is a fast, sample-efficient RL algorithm, the
+              <strong>inner loop</strong> or adaptation, that can learn a new task from the same distribution with
+              little data (<a href="#ref-beck2023">Beck et al., 2023</a>).
+            </p>
+            <p>
+              Concretely, an RL algorithm is a function <em>f</em> that maps data <em>D</em> to a policy with
+              parameters <em>&phi;</em>. Ordinarily, humans design <em>f</em>: policy gradients, Q-learning, and so
+              on. Meta-RL learns <em>f</em>, or parts of it:
+            </p>
+            <p class="formula">&phi; = f<sub>&theta;</sub>(D)</p>
+            <ul>
+              <li><strong>Inner loop:</strong> the learned function <em>f<sub>&theta;</sub></em> itself, adapting to one task.</li>
+              <li><strong>Outer loop:</strong> the procedure that learns <em>&theta;</em> across tasks.</li>
+              <li><strong>Meta-testing:</strong> evaluating the learned <em>f<sub>&theta;</sub></em> on new tasks.</li>
+            </ul>
+            <p>
+              Humans don't disappear from the picture. They still design the distribution of training environments
+              and choose how to parameterise <em>f</em>; they just stop hand-designing the update rule.
+            </p>
+
+            <h3>Meta-training and meta-testing</h3>
+            <p>It is useful to split the agent into two policies, which can be the same network or different ones:</p>
+            <ul>
+              <li>an <strong>exploration policy</strong> &pi;<sup>exp</sup> that gathers a small dataset <em>D</em><sub>tr</sub> in a new task, and</li>
+              <li>a <strong>task policy</strong> &pi;<sup>task</sup>, adapted from that data, that actually solves the task.</li>
+            </ul>
+            <p>
+              At <strong>meta-train time</strong>, both are optimised jointly across a distribution of training
+              MDPs, so that when &pi;<sup>exp</sup> gathers a little data, the adapted &pi;<sup>task</sup> earns
+              high expected return. At <strong>meta-test time</strong>, the agent is given a new MDP from the same
+              distribution: it runs &pi;<sup>exp</sup> to collect <em>D</em><sub>tr</sub>, adapts to
+              &pi;<sup>task</sup>, and solves the task without running standard RL from scratch.
+            </p>
+            <p>
+              The key assumption is that meta-test MDPs come from the same task distribution as meta-training MDPs.
+              In practice the tasks usually share their state and action spaces, and differ only in the reward
+              function and the transition dynamics.
+            </p>
+            <p>
+              Exploration is what makes meta-RL harder than supervised meta-learning. In few-shot classification,
+              the training examples are handed to the model. A meta-RL agent has to <em>choose</em> actions that
+              generate informative transitions, and decide when to stop gathering information and start exploiting
+              it.
+            </p>
+
+            <h2>Two ends of a spectrum: MAML and RL&sup2;</h2>
+            <p>
+              Two classic methods show how differently <em>f<sub>&theta;</sub></em> can be built. MAML
+              (<a href="#ref-finn2017">Finn et al., 2017</a>) meta-learns a policy initialisation, chosen so that a
+              few policy-gradient steps from it adapt well to a new task. RL&sup2;
+              (<a href="#ref-duan2016">Duan et al., 2016</a>) uses a recurrent network whose hidden state persists
+              across episodes, so the "learning" happens inside the network's activations.
+            </p>
+            <div class="table-scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th></th>
+                    <th>MAML</th>
+                    <th>RL&sup2;</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td><strong>Meta-parameters &theta;</strong></td>
+                    <td>The policy's initial weights, &phi;<sub>0</sub></td>
+                    <td>The weights of the RNN</td>
+                  </tr>
+                  <tr>
+                    <td><strong>Task parameters &phi;</strong></td>
+                    <td>The weights after one or more policy-gradient steps</td>
+                    <td>The RNN's hidden state</td>
+                  </tr>
+                  <tr>
+                    <td><strong>How the inner loop learns</strong></td>
+                    <td>Gradient descent, a hand-designed rule</td>
+                    <td>Updating activations, a fully learned rule</td>
+                  </tr>
+                  <tr>
+                    <td><strong>Update frequency</strong></td>
+                    <td>After whole episodes</td>
+                    <td>Every timestep</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <p>
+              In MAML, most of the learning algorithm is fixed by hand and only its starting point is learned.
+              Because the inner loop is still gradient descent, it keeps improving with more data even on tasks
+              somewhat outside the training distribution. In RL&sup2;, the entire learning procedure lives in the
+              network's weights, so it can be far more sample-efficient on familiar tasks but has no such fallback.
+              This is the <strong>generalisation versus specialisation</strong> trade-off.
+            </p>
+
+            <h2>Which parameters adapt?</h2>
+            <p>
+              Within a single trial, meaning one task and a few episodes, a meta-RL policy's parameters divide into
+              two groups:
+            </p>
+            <ul>
+              <li>
+                <strong>Shared parameters</strong> are learned by the outer loop during meta-training and frozen for
+                the whole trial. They encode general skills that are useful in every task.
+              </li>
+              <li>
+                <strong>Adapted (task) parameters</strong> are reset at the start of each trial and updated by the
+                inner loop as data comes in. They encode whatever makes this particular task different.
+              </li>
+            </ul>
+            <p>
+              Gradient-based methods differ mainly in where they draw this line. Suppose the policy network has
+              about 10,000 weights:
+            </p>
+            <div class="table-scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Approach</th>
+                    <th>What gets adapted</th>
+                    <th>Size</th>
+                    <th>Example</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td>Adapt everything</td>
+                    <td>All weights in the network</td>
+                    <td>~10,000 numbers</td>
+                    <td>MAML (<a href="#ref-finn2017">Finn et al., 2017</a>)</td>
+                  </tr>
+                  <tr>
+                    <td>Adapt the last layer</td>
+                    <td>Only the output layer's weights and biases</td>
+                    <td>~100 numbers</td>
+                    <td>ANIL (<a href="#ref-raghu2019">Raghu et al., 2019</a>)</td>
+                  </tr>
+                  <tr>
+                    <td>Adapt a context vector</td>
+                    <td>A small extra input to the network</td>
+                    <td>e.g. 2 numbers</td>
+                    <td>CAVIA (<a href="#ref-zintgraf2018">Zintgraf et al., 2018</a>)</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <p>
+              ANIL's finding is a useful reality check on MAML: much of MAML's success comes from reusing features
+              learned in the outer loop, not from rapidly changing them in the inner loop, so adapting only the head
+              does about as well.
+            </p>
+            <p>
+              Black-box methods have the same split, even though there is no gradient step in their inner loop. In
+              RL&sup2;, the RNN's weights are the shared parameters: learned in the outer loop and fixed during a
+              trial. The hidden state is the adapted parameter vector. It starts empty at the beginning of each
+              trial and changes at every timestep as the agent sees new states, actions and rewards. The hidden
+              state plays the same role as CAVIA's context vector, but it is updated by the network's own learned
+              dynamics instead of by gradient descent.
+            </p>
+            <div class="take">
+              <span class="take-label">My take</span>
+              <p>
+                This split is a useful lens on in-context learning with LLMs. In
+                <a href="../#publications">HExA</a>, the LLM's weights are frozen and play the role of the shared
+                parameters, while a skill bank of text, rewritten by an evolver after each round of episodes, plays
+                the role of the adapted parameters. It sits between CAVIA and RL&sup2;: like a context vector, it is
+                a small, separate thing that changes per task; like an RNN state, it is updated by a learned
+                process rather than by gradients.
+              </p>
+            </div>
+
+            <h2>Meta-RL as a POMDP</h2>
+            <p>
+              In a meta-RL problem, the agent is dropped into a task sampled from a distribution
+              <em>p</em>(&#8499;) and is not told which task it is. It can see the ordinary state, such as its
+              position or the objects around it, but the thing that matters most is invisible: this task's reward
+              function and dynamics. The task has to be inferred from experience.
+            </p>
+            <p>
+              That makes meta-RL a partially observed problem, a POMDP whose hidden state is the task. POMDP theory
+              gives two equivalent routes to an optimal policy: condition on the full history of experience, or
+              condition on a <em>belief</em>, a distribution over what the hidden task might be. Meta-RL methods
+              can be grouped by which route they take.
+            </p>
+
+            <h3>The history route: black-box methods</h3>
+            <p>
+              Black-box methods combine the inner loop <em>f<sub>&theta;</sub></em>, for example an RNN, and the
+              policy it produces into one history-dependent policy, &pi;<sub>&theta;</sub>(a | &tau;), where
+              &tau; is the trajectory so far. RL&sup2; is exactly this. It doesn't exploit any special structure of
+              meta-RL, but POMDP theory guarantees that a history-dependent policy is sufficient to be optimal. That
+              is the theoretical reason RL&sup2; works at all, and why a Markov policy that conditions only on the
+              current state would not.
+            </p>
+
+            <h3>The belief route: task-inference methods</h3>
+            <p>
+              Task-inference methods train the inner loop to estimate the belief explicitly,
+              <em>b&#770;</em> = <em>f<sub>&theta;</sub></em>(&tau;), and have the policy act on that estimate,
+              &pi;<sub>&theta;</sub>(a | <em>b&#770;</em>). Because the form of the sufficient statistic is known in
+              advance, a distribution over tasks, the method can be built and trained to target it directly.
+            </p>
+            <ul>
+              <li>
+                <strong>PEARL</strong> (<a href="#ref-rakelly2019">Rakelly et al., 2019</a>) encodes collected
+                experience into a probabilistic latent context variable, samples a task hypothesis from it, and acts
+                on that sample. Separating task inference from control lets it train off-policy, which makes it
+                much more sample-efficient during meta-training.
+              </li>
+              <li>
+                <strong>VariBAD</strong> (<a href="#ref-zintgraf2019">Zintgraf et al., 2019</a>) learns a
+                variational posterior over a task embedding, trained to reconstruct the task's rewards and
+                dynamics, and conditions the policy on the whole posterior rather than a sample, aiming
+                for Bayes-optimal exploration.
+              </li>
+            </ul>
+
+            <p class="aside">
+              This post is a work in progress, and I'll keep extending it.
+            </p>
+
+            <h2>References</h2>
+            <ol class="references">
+              <li id="ref-andrychowicz2017">
+                M. Andrychowicz, F. Wolski, A. Ray, J. Schneider, R. Fong, P. Welinder, et al.
+                <a href="https://arxiv.org/abs/1707.01495" target="_blank" rel="noreferrer">Hindsight Experience Replay</a>.
+                arXiv:1707.01495, 2017.
+              </li>
+              <li id="ref-beck2023">
+                J. Beck, R. Vuorio, E. Z. Liu, Z. Xiong, L. Zintgraf, C. Finn, et al.
+                <a href="https://arxiv.org/abs/2301.08028" target="_blank" rel="noreferrer">A Tutorial on Meta-Reinforcement Learning</a>.
+                arXiv:2301.08028, 2023; Foundations and Trends in Machine Learning 18(2&ndash;3), 2025. The framing of this post follows it closely.
+              </li>
+              <li id="ref-finn2017">
+                C. Finn, P. Abbeel, S. Levine.
+                <a href="https://arxiv.org/abs/1703.03400" target="_blank" rel="noreferrer">Model-Agnostic Meta-Learning for Fast Adaptation of Deep Networks</a>
+                (MAML). ICML 2017.
+              </li>
+              <li id="ref-duan2016">
+                Y. Duan, J. Schulman, X. Chen, P. L. Bartlett, I. Sutskever, P. Abbeel.
+                <a href="https://arxiv.org/abs/1611.02779" target="_blank" rel="noreferrer">RL&sup2;: Fast Reinforcement Learning via Slow Reinforcement Learning</a>.
+                arXiv:1611.02779, 2016.
+              </li>
+              <li id="ref-raghu2019">
+                A. Raghu, M. Raghu, S. Bengio, O. Vinyals.
+                <a href="https://arxiv.org/abs/1909.09157" target="_blank" rel="noreferrer">Rapid Learning or Feature Reuse? Towards Understanding the Effectiveness of MAML</a>
+                (ANIL). ICLR 2020.
+              </li>
+              <li id="ref-zintgraf2018">
+                L. Zintgraf, K. Shiarlis, V. Kurin, K. Hofmann, S. Whiteson.
+                <a href="https://arxiv.org/abs/1810.03642" target="_blank" rel="noreferrer">Fast Context Adaptation via Meta-Learning</a>
+                (CAVIA). ICML 2019.
+              </li>
+              <li id="ref-rakelly2019">
+                K. Rakelly, A. Zhou, D. Quillen, C. Finn, S. Levine.
+                <a href="https://arxiv.org/abs/1903.08254" target="_blank" rel="noreferrer">Efficient Off-Policy Meta-Reinforcement Learning via Probabilistic Context Variables</a>
+                (PEARL). arXiv:1903.08254, 2019.
+              </li>
+              <li id="ref-zintgraf2019">
+                L. Zintgraf, K. Shiarlis, M. Igl, S. Schulze, Y. Gal, K. Hofmann, et al.
+                <a href="https://arxiv.org/abs/1910.08348" target="_blank" rel="noreferrer">VariBAD: A Very Good Method for Bayes-Adaptive Deep RL via Meta-Learning</a>.
+                ICLR 2020.
+              </li>
+            </ol>
+          </div>
+        </article>
+      </div>
+    </main>
+
+    <footer class="footer">
+      <div class="wrap">
+        <p>&copy; <span id="year"></span> Utsav Dhanuka. Amherst, Massachusetts.</p>
+      </div>
+    </footer>
+
+    <script src="../script.js"></script>
+  </body>
+</html>
