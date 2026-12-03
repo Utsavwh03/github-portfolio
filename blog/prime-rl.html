@@ -1,0 +1,559 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Inside prime-rl: GRPO at Scale | Utsav Dhanuka</title>
+    <meta
+      name="description"
+      content="A code-level walkthrough of prime-rl, Prime Intellect's asynchronous RL framework for LLMs: its algorithms, its three-part loss, and the exact math of GRPO with the IPO objective."
+    />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,400..800&family=Source+Serif+4:ital,opsz,wght@0,8..60,400..600;1,8..60,400&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="../style.css" />
+    <script>
+      // Apply the saved theme before first paint to avoid a flash.
+      try {
+        var t = localStorage.getItem("utsav-theme");
+        if (t === "light" || t === "dark") document.documentElement.setAttribute("data-theme", t);
+      } catch (e) {}
+    </script>
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+
+    <header class="topbar">
+      <div class="wrap topbar-inner">
+        <a class="wordmark" href="../">Utsav Dhanuka</a>
+        <nav aria-label="Primary">
+          <ul class="nav">
+            <li><a href="../#research">Research</a></li>
+            <li><a href="../#publications">Publications</a></li>
+            <li><a href="./">Writing</a></li>
+            <li><a href="../#contact">Contact</a></li>
+          </ul>
+        </nav>
+        <button id="themeToggle" class="theme-toggle" type="button" aria-label="Switch color theme">
+          <span class="theme-toggle-dot" aria-hidden="true"></span>
+          <span class="theme-toggle-label">Dark</span>
+        </button>
+      </div>
+    </header>
+
+    <main id="main">
+      <div class="wrap">
+        <article class="post">
+          <a class="post-back" href="./">&larr; All writing</a>
+
+          <header class="post-header">
+            <h1 class="post-title">Inside prime-rl: how GRPO actually runs at scale</h1>
+            <p class="post-dek">
+              A code-level reading of Prime Intellect's open-source framework for RL post-training of LLMs: the
+              asynchronous loop, the algorithms it ships, one loss with three parts, and the exact math of GRPO
+              with its default IPO objective.
+            </p>
+            <p class="post-date">Utsav Dhanuka &middot; December 2026</p>
+          </header>
+
+          <div class="post-body">
+            <p>
+              Papers describe RL for language models with a clean objective. Real training code has to decide
+              what to do with stale rollouts, tool-output tokens, groups where every sample gets the same reward,
+              and numerical mismatch between the inference engine and the trainer. I read through
+              <a href="https://github.com/PrimeIntellect-ai/prime-rl" target="_blank" rel="noreferrer">prime-rl</a>,
+              Prime Intellect's framework for large-scale RL post-training, to see how those decisions are made.
+              These are my notes, traced through <code>docs/algorithms.md</code>, <code>docs/ipo.md</code>,
+              <code>orchestrator/algo/grpo.py</code> and <code>trainer/rl/loss.py</code>.
+            </p>
+
+            <h2>The shape of the system</h2>
+            <p>prime-rl splits RL into three parts that run at the same time:</p>
+            <ul>
+              <li>
+                <strong>Inference</strong> generates rollouts with vLLM and records the log-probability of every
+                token it samples.
+              </li>
+              <li>
+                <strong>The orchestrator</strong> runs environments, scores finished rollouts, turns rewards into
+                per-token advantages and packs them into micro-batches.
+              </li>
+              <li>
+                <strong>The trainer</strong> (PyTorch FSDP2) computes the loss, takes an optimizer step and
+                broadcasts the new weights back to inference.
+              </li>
+            </ul>
+            <p>
+              Training is <strong>asynchronous</strong>: while the trainer takes step <em>n</em>, inference is
+              already generating the next batch with the policy from step <em>n</em>&minus;1. By default, training
+              is one step off-policy, and <code>max_staleness</code> (default 8) bounds how old the policy that
+              produced a token can be. This keeps GPUs busy, which matters most for agentic workloads where
+              rollouts are long and uneven. The price is that the data is always slightly off-policy, and much of
+              the loss design below exists to correct for that.
+            </p>
+            <p>
+              Environments are <em>verifiers</em> environments. Each one supplies a taskset (data and prompts),
+              a reward function, and a harness for multi-turn or tool-using interaction. They can come from
+              Prime Intellect's Environments Hub or be written locally. The same stack also runs SFT and
+              evaluation, and everything is configured with a single TOML file.
+            </p>
+
+            <h2>The algorithms it ships</h2>
+            <p>
+              The algorithm is chosen with <code>algo.type</code> under <code>[orchestrator.train.algo]</code>. The
+              important design choice is that the <em>orchestrator</em> owns the algorithm. It decides what each
+              token's advantage and loss weights are, and the trainer simply applies them. You can even run a
+              different algorithm for each environment in one run.
+            </p>
+            <div class="table-scroll">
+              <table>
+                <thead>
+                  <tr><th><code>algo.type</code></th><th>What it does</th></tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td><code>grpo</code> (default)</td>
+                    <td>
+                      Group-relative advantages (<a href="#ref-shao2024">Shao et al., 2024</a>). Samples a group of
+                      rollouts per prompt and uses reward minus the group mean, with no division by the standard
+                      deviation, as in Dr. GRPO (<a href="#ref-liu2025">Liu et al., 2025a</a>).
+                    </td>
+                  </tr>
+                  <tr>
+                    <td><code>max_rl</code></td>
+                    <td>
+                      Like GRPO, but divides the centered reward by the group mean instead of the standard
+                      deviation (<a href="#ref-tajwar2026">Tajwar et al., 2026</a>). Prompts with a low pass rate
+                      get larger advantages, which upweights hard prompts.
+                    </td>
+                  </tr>
+                  <tr>
+                    <td><code>rae</code></td>
+                    <td>A per-agent moving-average baseline for multi-agent self-play, from SPIRAL.</td>
+                  </tr>
+                  <tr>
+                    <td><code>hierarchical_grpo</code></td>
+                    <td>GRPO with separate baselines for proposer and solver roles.</td>
+                  </tr>
+                  <tr>
+                    <td><code>echo</code></td>
+                    <td>GRPO plus a small cross-entropy loss on tool and observation tokens.</td>
+                  </tr>
+                  <tr>
+                    <td><code>opd</code></td>
+                    <td>On-policy distillation: the student samples, and a frozen teacher gives per-token reverse KL.</td>
+                  </tr>
+                  <tr>
+                    <td><code>opsd</code></td>
+                    <td>On-policy self-distillation: the policy is its own teacher, conditioned on a demonstration.</td>
+                  </tr>
+                  <tr>
+                    <td><code>sft</code></td>
+                    <td>Hard distillation: a frozen teacher generates rollouts and the policy imitates them.</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+
+            <h2>One loss, three components</h2>
+            <p>
+              The trainer does not know which algorithm is running. It minimizes a sum of three components, each
+              with its own per-token weight stream and each normalized by its own global token count:
+            </p>
+            <p class="formula">
+              L<sub>total</sub> = &Sigma;L<sub>rl</sub> / N<sub>rl</sub> + &Sigma;L<sub>ce</sub> / N<sub>ce</sub>
+              + &Sigma;L<sub>ref_kl</sub> / N<sub>ref_kl</sub>
+            </p>
+            <p>
+              Separate normalization means a component that touches few tokens is not diluted by one that touches
+              many. A token with weight 0 is removed from that component entirely, from both its loss and its
+              count. Components can overlap on the same token, and their gradients add.
+            </p>
+            <ol>
+              <li>
+                <strong><code>rl</code></strong> is the policy-gradient loss, used by <code>grpo</code>,
+                <code>max_rl</code>, <code>rae</code>, <code>hierarchical_grpo</code> and the action tokens of
+                <code>echo</code>. Its default form is IPO, described below. IcePop and custom Python losses are
+                alternatives.
+              </li>
+              <li>
+                <strong><code>ce</code></strong> is plain masked negative log-likelihood, &minus;log &pi;(token).
+                <code>sft</code> uses it on a teacher's tokens; <code>echo</code> uses it with a small weight on
+                tool outputs.
+              </li>
+              <li>
+                <strong><code>ref_kl</code></strong> is the per-token reverse KL to a reference model, used as a
+                policy-gradient signal by <code>opd</code> and <code>opsd</code>. A token the teacher likes more
+                than the student gets pushed up. Reference log-probs come from a vLLM server, since it exposes
+                prompt log-probs.
+              </li>
+            </ol>
+            <p>
+              A plain GRPO run ships no weight streams at all, which means an <code>rl</code> weight of 1 on every
+              trainable token and nothing else.
+            </p>
+
+            <h2>GRPO, step by step</h2>
+
+            <h3>1. Rollouts</h3>
+            <p>
+              For each prompt <em>q</em>, inference samples a group of <em>G</em> rollouts from the current
+              policy. The environment scores each finished rollout with a single scalar reward <em>R<sub>i</sub></em>.
+              vLLM also records each sampled token's probability under the policy that generated it. Call that
+              &mu;(<em>y<sub>i,t</sub></em>); it is the <em>behavior policy</em>.
+            </p>
+
+            <h3>2. Advantages, on the orchestrator</h3>
+            <p>Once a group is complete, each rollout's advantage is its reward minus the group mean:</p>
+            <p class="formula">A<sub>i</sub> = R<sub>i</sub> &minus; (1/G) &Sigma;<sub>j</sub> R<sub>j</sub></p>
+            <p>
+              Every sampled token of rollout <em>i</em> gets the same advantage A<sub>i</sub>. Prompt tokens, tool
+              outputs and other environment tokens are masked out with <em>m<sub>i,t</sub></em> = 0, so only tokens
+              the policy actually chose are trained on.
+            </p>
+            <p>
+              Note what is missing. The original GRPO also divides by the group's standard deviation. Dr. GRPO
+              (<a href="#ref-liu2025">Liu et al., 2025a</a>) argued that this division, together with per-response
+              length normalization, biases optimization: prompts with very low reward variance, which are nearly
+              always solved or nearly always failed, get their advantages inflated. prime-rl's default follows
+              Dr. GRPO and keeps the plain centered reward.
+            </p>
+            <p>There are three optional modifications:</p>
+            <ul>
+              <li>
+                <strong>Length penalty.</strong> Each reward becomes R&#771;<sub>i</sub> = R<sub>i</sub> &minus;
+                R&#772; &middot; &phi;<sub>i</sub>, where &phi;<sub>i</sub> is a weighted sum of output tokens, input
+                tokens and turns, each divided by its group maximum.
+              </li>
+              <li>
+                <strong>Length-weighted baseline.</strong> The mean is replaced with
+                b = &Sigma;<sub>j</sub> L<sub>j</sub>R&#771;<sub>j</sub> / &Sigma;<sub>j</sub> L<sub>j</sub>,
+                where L<sub>j</sub> is rollout <em>j</em>'s number of trainable tokens.
+              </li>
+              <li>
+                <strong>Prompt-level aggregation.</strong> With <code>loss_aggregation = "prompt"</code>, each token
+                gets weight 1/T<sub>q</sub>, where T<sub>q</sub> is its group's trainable token count. Every prompt
+                then counts equally, however long its rollouts are.
+              </li>
+            </ul>
+            <p>
+              The orchestrator then packs traces into micro-batches carrying input ids, advantages, inference
+              log-probs, a loss mask and the sampling temperature, and ships them to the trainer.
+            </p>
+
+            <h3>3. Forward pass, on the trainer</h3>
+            <p>
+              The trainer runs each micro-batch through the model, divides the logits by the same sampling
+              temperature, and takes the log-probability of each sampled token. This is &pi;<sub>&theta;</sub>, the
+              current policy. For every trainable token we now have two numbers, &pi;<sub>&theta;</sub> and &mu;,
+              that would be equal if training were perfectly on-policy and the two engines agreed numerically.
+            </p>
+
+            <h3>4. The IPO loss</h3>
+            <p>
+              The default <code>rl</code> loss is IPO, short for <em>INTELLECT Policy Optimization</em>. It uses
+              two per-token quantities. The first is the importance ratio:
+            </p>
+            <p class="formula">
+              &rho;<sub>i,t</sub> = &pi;<sub>&theta;</sub>(y<sub>i,t</sub>) / &mu;(y<sub>i,t</sub>)
+              = exp(log &pi;<sub>&theta;</sub> &minus; log &mu;)
+            </p>
+            <p>The second is a trust-region mask, defined on <em>probabilities</em> rather than on the ratio:</p>
+            <p class="formula">
+              k<sub>i,t</sub> = 1[ |&pi;<sub>&theta;</sub>(y<sub>i,t</sub>) &minus; &mu;(y<sub>i,t</sub>)| &le; &epsilon; ],
+              &nbsp; &epsilon; = 0.3
+            </p>
+            <p>The loss is then</p>
+            <p class="formula">
+              L(&theta;) = &minus;(1/N) &Sigma;<sub>i,t</sub> m<sub>i,t</sub> &middot; k<sub>i,t</sub> &middot;
+              &tau; &middot; A<sub>i</sub> &middot; &rho;&#771;<sub>i,t</sub>
+            </p>
+            <p>
+              Here &tau; is <code>adv_tau</code> (default 1), and N is the number of trainable tokens in the whole
+              global batch, summed across data-parallel ranks, so the loss is a true per-token mean.
+              &rho;&#771; is the ratio capped at <code>max_importance_ratio</code> <em>c</em>, implemented with a
+              stop-gradient trick so that its value is min(&rho;, c) while its gradient is still the ordinary
+              ratio gradient, scaled by min(&rho;, c):
+            </p>
+            <p class="formula">
+              &rho;&#771; = sg[min(&rho;, c)] &middot; exp(log &rho; &minus; sg[log &rho;])
+            </p>
+            <p>
+              Why an absolute probability difference instead of PPO's ratio clip
+              (<a href="#ref-schulman2017">Schulman et al., 2017</a>)? Consider a rare token. If its probability
+              moves from 0.001 to 0.004, the ratio is 4, far outside a PPO clip of 1 &plusmn; 0.2, yet the policy
+              has barely changed. If a common token moves from 0.5 to 0.9, the ratio is only 1.8, but the change is
+              large. The ratio overreacts to rare tokens and underreacts to common ones, and the probability
+              difference measures what actually moved. Tokens that fall outside the region contribute nothing and
+              are logged as masked.
+            </p>
+            <p>
+              It is also worth being clear about what is <em>not</em> in plain GRPO here: no KL penalty to a
+              reference model, no entropy bonus, and no PPO-style <code>min</code> of clipped and unclipped terms.
+            </p>
+
+            <h3>5. The gradient</h3>
+            <p class="formula">
+              &nabla;<sub>&theta;</sub>L = &minus;(1/N) &Sigma;<sub>i,t</sub> m<sub>i,t</sub> k<sub>i,t</sub>
+              &tau; A<sub>i</sub> min(&rho;<sub>i,t</sub>, c) &nabla;<sub>&theta;</sub> log
+              &pi;<sub>&theta;</sub>(y<sub>i,t</sub>)
+            </p>
+            <p>
+              This is REINFORCE with a group baseline, plus an importance weight that corrects for sampling from
+              &mu; rather than &pi;<sub>&theta;</sub>. In the on-policy case, &mu; = &pi;<sub>&theta;</sub>, so
+              &rho; = 1 and k = 1, and it reduces to vanilla policy gradient with a group-mean baseline.
+            </p>
+
+            <h3>6. Normalization, backward and the step</h3>
+            <p>
+              Each micro-batch loss is a <em>sum</em> over tokens. The trainer all-reduces the token counts
+              across ranks first, accumulates gradients over all micro-batches, and then undoes FSDP's per-rank
+              averaging, so the final gradient is the exact per-token mean over the global batch regardless of
+              how tokens were split across GPUs. Then:
+            </p>
+            <pre><code>clip_grad_norm_(max_norm)              # optional
+optimizer.step(); optimizer.zero_grad()
+scheduler.step()                       # learning-rate schedule
+weight_sender.broadcast(model, step)   # push the new policy to inference</code></pre>
+            <p>
+              Each batch is used exactly once: one optimizer step, no multiple PPO epochs over the same rollouts.
+              That keeps the data close to on-policy, which the asynchronous design already strains.
+            </p>
+            <p>The whole pipeline in one line:</p>
+            <p class="formula">
+              rewards &rarr; R &minus; group mean &rarr; per-token advantage &rarr; &minus;&Sigma; A&middot;(&pi;/&mu;)
+              over tokens with |&pi;&minus;&mu;| &le; 0.3 &rarr; &divide; global token count &rarr; clip &rarr; step
+              &rarr; broadcast
+            </p>
+
+            <h3>IcePop, the alternative</h3>
+            <p>
+              IcePop (<a href="#ref-ling2025">Ling Team, 2025</a>) keeps the same policy-gradient term but replaces
+              the mask with a band on the ratio itself, keeping a token only if 0.2 &le; &rho; &le; 5.0, and uses
+              the ratio uncapped. It was introduced for trillion-parameter mixture-of-experts models, where the
+              numerical mismatch between the inference engine and the trainer can spike because tiny differences
+              change which experts a token is routed to.
+            </p>
+
+            <h2>Credit assignment without a critic</h2>
+            <p>
+              PPO-style RLHF trains a value network and uses GAE
+              (<a href="#ref-schulman2015">Schulman et al., 2015</a>) to give each token its own advantage. GRPO
+              drops the critic: the group mean <em>is</em> the baseline. This saves a model's worth of memory and
+              compute, but credit assignment becomes coarse. Every token in a good rollout is pushed up and every
+              token in a bad one is pushed down. The loss never learns which tokens mattered; it relies on the
+              tokens that really drive success receiving a consistent push across many samples while the rest
+              average out as noise.
+            </p>
+
+            <div class="take">
+              <span class="take-label">My take</span>
+              <p>
+                It is striking how far this works. A whole multi-turn trajectory is reduced to one number, copied
+                onto every token, and the model still learns to reason. But it becomes a real problem for long
+                agentic tasks with many tool calls and a single reward at the end, which are exactly the tasks
+                people now care about. Variance grows with horizon, and a group baseline does nothing to reduce
+                it within a trajectory. I suspect dense, learned per-step signals will matter more for agents than
+                any refinement of the clipping rule.
+              </p>
+            </div>
+
+            <h2>When the reward is sparse</h2>
+            <p>
+              Sparse rewards cause two concrete problems. The first is <strong>zero signal</strong>: if every
+              rollout in a group gets the same reward, whether all pass or all fail, every advantage is 0 and the
+              prompt contributes no gradient. The orchestrator warns about this and skips fully empty batches. In
+              practice you keep prompts the model solves some of the time but not always, use larger groups, and
+              use a curriculum. The second is <strong>long horizons</strong>: with many turns and a reward only at
+              the end, credit assignment gets very noisy.
+            </p>
+            <p>The repo offers several ways to get a denser signal, in increasing order of strength:</p>
+            <ol>
+              <li>
+                <strong>Shape the reward in the environment.</strong> A verifiers reward function can return
+                partial credit; a Wordle environment can score by how many letters are right. This is still one
+                scalar per rollout, but a richer one.
+              </li>
+              <li>
+                <strong>Length penalties</strong> subtract a cost for tokens and turns from the reward before the
+                baseline.
+              </li>
+              <li>
+                <strong>Length-weighted baselines and prompt-level aggregation</strong> change how much long
+                rollouts weigh in the gradient. They do not make the signal any denser.
+              </li>
+              <li>
+                <strong>Per-token signal from distillation.</strong> <code>opd</code> gives a per-token reverse KL
+                against a teacher, following on-policy distillation
+                (<a href="#ref-agarwal2023">Agarwal et al., 2023</a>;
+                <a href="#ref-tml2025">Thinking Machines, 2025</a>). <code>opsd</code> does the same with the
+                policy as its own teacher, conditioned on a demonstration
+                (<a href="#ref-shenfeld2026">Shenfeld et al., 2026</a>). <code>sft</code> and <code>echo</code>
+                add cross-entropy terms. These are genuinely dense, but they need a teacher or demonstrations.
+              </li>
+              <li>
+                <strong>A custom algorithm.</strong> You can write your own <code>score_group</code> or
+                <code>score_episode</code> and emit per-token or per-turn advantages, for example from a process
+                reward model, turn-level rewards or rank-based shaping. The trainer needs no changes, because it
+                already accepts an arbitrary per-token advantage stream.
+              </li>
+            </ol>
+
+            <h2>Baselines for more than one player</h2>
+
+            <h3><code>hierarchical_grpo</code>: proposers and solvers</h3>
+            <p>
+              In a proposer&ndash;solver environment, one source task yields several proposed problems, and each
+              problem gets several solver attempts. Plain GRPO would compare solver attempts on problem A with
+              attempts on problem B, even though the problems differ in difficulty, and would mix proposer and
+              solver rewards that measure different jobs. So each role gets its own baseline:
+            </p>
+            <ul>
+              <li>
+                A <strong>solver</strong> is compared only with other solvers on the same proposed problem. Rewards
+                [1, 1, 0] give advantages [1/3, 1/3, &minus;2/3].
+              </li>
+              <li>
+                A <strong>proposer</strong> is compared with the other proposers from the same source task, and
+                its reward reflects how useful its problem was to the solvers.
+              </li>
+            </ul>
+            <p>
+              <code>group_size</code> sets how many problems are proposed per source task, and <code>env.n</code>
+              how many attempts each problem gets. If a comparison group contains a single trace, its advantage
+              is 0, so <code>env.n = 1</code> trains no solver.
+            </p>
+
+            <h3><code>rae</code>: zero-sum self-play</h3>
+            <p>
+              <code>rae</code> implements the role-conditioned advantage estimation from SPIRAL
+              (<a href="#ref-liu2025b">Liu et al., 2025b</a>). In a two-player zero-sum game, the rewards in an
+              episode sum to roughly zero whatever the policy does, so a group mean carries no information, and a
+              first-mover advantage would become permanent credit for one side. Instead, each agent keeps an
+              exponential moving average of its own rewards:
+            </p>
+            <p class="formula">
+              A = r &minus; b<sub>agent</sub>, &nbsp; b<sub>agent</sub> &larr; &alpha; b<sub>agent</sub> +
+              (1 &minus; &alpha;) r, &nbsp; &alpha; = 0.95
+            </p>
+            <p>
+              The advantage uses the baseline from <em>before</em> the update, and advantages are not normalized.
+              Since no sibling rollouts are needed, <code>group_size = 1</code> works. One practical catch: the
+              baselines live in orchestrator memory, so after a restart they need roughly 1/(1 &minus; &alpha;)
+              = 20 traces per agent to warm up again.
+            </p>
+
+            <div class="take">
+              <span class="take-label">My take</span>
+              <p>
+                These two algorithms are where prime-rl meets
+                <a href="unsupervised-environment-design.html">unsupervised environment design</a>. A proposer
+                rewarded for how useful its problems are to the solver is a teacher generating a curriculum, and
+                the hierarchical baseline is what makes the signal clean enough to learn from. Having the training
+                stack treat "who is compared with whom" as a first-class choice is exactly what self-play methods
+                like SPICE need.
+              </p>
+            </div>
+
+            <h2>A practical workflow</h2>
+            <ol>
+              <li>
+                <strong>Set up and smoke test.</strong> The full RL stack needs at least two GPUs, one for
+                inference and one for the trainer. Run the reverse-text example
+                (<code>uv run rl @ examples/basic/reverse-text/rl.toml</code>) to confirm the pipeline works.
+              </li>
+              <li>
+                <strong>Pick or write an environment.</strong> Use one from the Environments Hub, or write a
+                verifiers environment, install it as a workspace package, and reference it with
+                <code>env.taskset.id</code>.
+              </li>
+              <li>
+                <strong>Edit a config.</strong> Set the model, the training source, the algorithm,
+                <code>batch_size</code>, <code>group_size</code>, <code>max_completion_tokens</code>,
+                <code>seq_len</code>, the learning rate, and an eval source and interval. Optionally add LoRA.
+              </li>
+              <li>
+                <strong>Warm up with SFT if needed.</strong> If the base model never earns any reward, every
+                advantage is zero; a short SFT run first gives RL something to amplify.
+              </li>
+              <li>
+                <strong>Run a few steps, then scale.</strong> Check that reward is not flat, that groups are not
+                all-identical, and that the staleness and trainer&ndash;inference mismatch metrics look sane. Then
+                raise the step count, batch size and GPU count.
+              </li>
+              <li>
+                <strong>Evaluate and checkpoint.</strong> Online evals run on a fixed interval, and standalone
+                evals can point at any inference server.
+              </li>
+            </ol>
+
+            <h2>References</h2>
+            <ol class="references">
+              <li id="ref-shao2024">
+                Z. Shao, P. Wang, Q. Zhu, R. Xu, J. Song, X. Bi, et al.
+                <a href="https://arxiv.org/abs/2402.03300" target="_blank" rel="noreferrer">DeepSeekMath: Pushing the Limits of Mathematical Reasoning in Open Language Models</a>
+                (GRPO). arXiv:2402.03300, 2024.
+              </li>
+              <li id="ref-liu2025">
+                Z. Liu, C. Chen, W. Li, P. Qi, T. Pang, C. Du, et al.
+                <a href="https://arxiv.org/abs/2503.20783" target="_blank" rel="noreferrer">Understanding R1-Zero-Like Training: A Critical Perspective</a>
+                (Dr. GRPO). arXiv:2503.20783, 2025.
+              </li>
+              <li id="ref-tajwar2026">
+                F. Tajwar, G. Zeng, Y. Zhou, Y. Song, D. Arora, Y. Jiang, et al.
+                <a href="https://arxiv.org/abs/2602.02710" target="_blank" rel="noreferrer">Maximum Likelihood Reinforcement Learning</a>.
+                arXiv:2602.02710, 2026.
+              </li>
+              <li id="ref-schulman2017">
+                J. Schulman, F. Wolski, P. Dhariwal, A. Radford, O. Klimov.
+                <a href="https://arxiv.org/abs/1707.06347" target="_blank" rel="noreferrer">Proximal Policy Optimization Algorithms</a>.
+                arXiv:1707.06347, 2017.
+              </li>
+              <li id="ref-ling2025">
+                Ling Team.
+                <a href="https://arxiv.org/abs/2510.18855" target="_blank" rel="noreferrer">Every Step Evolves: Scaling Reinforcement Learning for Trillion-Scale Thinking Model</a>
+                (IcePop). arXiv:2510.18855, 2025.
+              </li>
+              <li id="ref-schulman2015">
+                J. Schulman, P. Moritz, S. Levine, M. Jordan, P. Abbeel.
+                <a href="https://arxiv.org/abs/1506.02438" target="_blank" rel="noreferrer">High-Dimensional Continuous Control Using Generalized Advantage Estimation</a>.
+                arXiv:1506.02438, 2015.
+              </li>
+              <li id="ref-agarwal2023">
+                R. Agarwal, N. Vieillard, Y. Zhou, P. Stanczyk, S. Ramos, M. Geist, et al.
+                <a href="https://arxiv.org/abs/2306.13649" target="_blank" rel="noreferrer">On-Policy Distillation of Language Models: Learning from Self-Generated Mistakes</a>.
+                arXiv:2306.13649, 2023.
+              </li>
+              <li id="ref-tml2025">
+                Thinking Machines Lab.
+                <a href="https://thinkingmachines.ai/blog/on-policy-distillation/" target="_blank" rel="noreferrer">On-Policy Distillation</a>.
+                Blog post, 2025.
+              </li>
+              <li id="ref-shenfeld2026">
+                I. Shenfeld, M. Damani, J. H&uuml;botter, P. Agrawal.
+                <a href="https://arxiv.org/abs/2601.19897" target="_blank" rel="noreferrer">Self-Distillation Enables Continual Learning</a>.
+                arXiv:2601.19897, 2026.
+              </li>
+              <li id="ref-liu2025b">
+                B. Liu, L. Guertler, S. Yu, Z. Liu, P. Qi, D. Balcells, et al.
+                <a href="https://arxiv.org/abs/2506.24119" target="_blank" rel="noreferrer">SPIRAL: Self-Play on Zero-Sum Games Incentivizes Reasoning via Multi-Agent Multi-Turn Reinforcement Learning</a>.
+                arXiv:2506.24119, 2025.
+              </li>
+            </ol>
+          </div>
+        </article>
+      </div>
+    </main>
+
+    <footer class="footer">
+      <div class="wrap">
+        <p>&copy; <span id="year"></span> Utsav Dhanuka. Amherst, Massachusetts.</p>
+      </div>
+    </footer>
+
+    <script src="../script.js"></script>
+  </body>
+</html>
