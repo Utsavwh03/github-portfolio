@@ -1,0 +1,552 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>How to Explore in RL for LLMs | Utsav Dhanuka</title>
+    <meta
+      name="description"
+      content="Why on-policy RL for LLMs stalls on hard problems, why entropy bonuses and easy-to-hard transfer fall short, and two recent fixes: privileged on-policy exploration (POPE) and set-level diversity objectives (Poly-EPO)."
+    />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,400..800&family=Source+Serif+4:ital,opsz,wght@0,8..60,400..600;1,8..60,400&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="../style.css" />
+    <script>
+      // Apply the saved theme before first paint to avoid a flash.
+      try {
+        var t = localStorage.getItem("utsav-theme");
+        if (t === "light" || t === "dark") document.documentElement.setAttribute("data-theme", t);
+      } catch (e) {}
+    </script>
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+
+    <header class="topbar">
+      <div class="wrap topbar-inner">
+        <a class="wordmark" href="../">Utsav Dhanuka</a>
+        <nav aria-label="Primary">
+          <ul class="nav">
+            <li><a href="../#research">Research</a></li>
+            <li><a href="../#publications">Publications</a></li>
+            <li><a href="./">Writing</a></li>
+            <li><a href="../#contact">Contact</a></li>
+          </ul>
+        </nav>
+        <button id="themeToggle" class="theme-toggle" type="button" aria-label="Switch color theme">
+          <span class="theme-toggle-dot" aria-hidden="true"></span>
+          <span class="theme-toggle-label">Dark</span>
+        </button>
+      </div>
+    </header>
+
+    <main id="main">
+      <div class="wrap">
+        <article class="post">
+          <a class="post-back" href="./">&larr; All writing</a>
+
+          <header class="post-header">
+            <h1 class="post-title">How to explore: scaling RL for LLMs on problems they cannot yet solve</h1>
+            <p class="post-dek">
+              On-policy RL can only learn from successes it samples. On hard problems it samples none, and on easy
+              ones it collapses onto a single strategy. This post covers why standard fixes fall short, and two
+              recent answers: privileged guidance (POPE) and set-level objectives that reward diversity (Poly-EPO).
+            </p>
+            <p class="post-date">Utsav Dhanuka &middot; December 2026</p>
+          </header>
+
+          <div class="post-body">
+            <p>
+              Since DeepSeek-R1 (<a href="#ref-deepseek2025">DeepSeek-AI, 2025</a>), almost everyone has run RL
+              with long chains of thought on their own models, and it clearly works: accuracy goes up, responses
+              get longer, models learn to check their work. But a growing body of evidence says that much of this
+              gain is <em>sharpening</em>. RL raises the probability of answers the base model could already
+              produce. It does not teach the model to solve problems that were out of reach. Yue et al.
+              (<a href="#ref-yue2025">2025</a>) found that RL-trained models beat their base models at pass@1, but
+              the base model often wins at large <em>k</em>: given enough samples, it solves problems the RL model
+              no longer does.
+            </p>
+            <p>
+              So the natural question, whether we can keep scaling RL compute and expect capability to keep
+              rising, currently has an uncomfortable answer: not with today's methods. Training plateaus, and
+              the problems that remain unsolved are exactly the ones we care about. The bottleneck is
+              <strong>exploration</strong>, which here means the ability to discover at least one correct solution
+              to a problem, so that the RL algorithm has a successful trace to learn from.
+            </p>
+
+            <h2>Why on-policy RL cannot explore on its own</h2>
+            <p>
+              The failure is mechanical. In GRPO, each rollout's advantage is its reward minus the mean reward of
+              its group (see my <a href="prime-rl.html">walkthrough of prime-rl</a> for the details). If a prompt
+              is hard enough that every rollout fails, every advantage is zero, and the prompt contributes no
+              gradient at all. On-policy RL <em>cannot learn from prompts where all of its samples get zero
+              reward</em>. Larger groups and longer budgets help only at the margin, because a truly hard problem
+              is one where even many parallel attempts with large token budgets all fail.
+            </p>
+            <p>
+              The opposite failure happens on problems the model <em>can</em> solve. Policy gradient pushes up
+              whatever succeeded and pushes down whatever failed, so the policy concentrates on the first strategy
+              that works. Standard RL post-training with PPO or GRPO collapses the pre-trained model's diversity
+              onto a narrow set of high-reward behaviors. That collapse is costly in three ways: it hurts
+              performance on harder problems that need a different strategy, it hurts generalization, and it
+              weakens test-time methods such as majority voting, verification and search, which all rely on
+              samples that differ from one another.
+            </p>
+            <p>
+              Qu et al. (<a href="#ref-qu2025blog">2025</a>) describe three regimes in which RL can improve a model:
+            </p>
+            <ol>
+              <li>
+                <strong>Sharpening.</strong> Increase the likelihood of correct traces the base model already
+                samples.
+              </li>
+              <li>
+                <strong>Chaining.</strong> Combine asymmetric skills the base model already has, such as the gap
+                between verifying an answer and generating one, into longer reasoning that solves more. This is
+                what drives the growth in response length, and most open recipes live here. The authors' earlier
+                e3 work (<a href="#ref-setlur2025">Setlur et al., 2025</a>) showed that training models to chain
+                such skills lets them extrapolate to larger test-time budgets.
+              </li>
+              <li>
+                <strong>Guided exploration.</strong> Use outside information, such as human-written solutions, to
+                reach problems the model cannot solve with any amount of chaining.
+              </li>
+            </ol>
+            <p>Hard problems need the third regime.</p>
+
+            <h2>What a good exploration method needs</h2>
+            <p>
+              Before looking at methods, it helps to state what we want, following the Poly-EPO paper
+              (<a href="#ref-orney2026">Hasan Orney et al., 2026</a>):
+            </p>
+            <ol>
+              <li>
+                <strong>Optimism under uncertainty.</strong> A trajectory that tries a novel reasoning strategy
+                should get positive learning signal, even if it has not yet been rewarded.
+              </li>
+              <li>
+                <strong>Synergy, not trade-off.</strong> The signal for each generation should depend on whether it
+                helps the model <em>jointly</em> perform well and explore diverse strategies, rather than on two
+                separate objectives traded off by a coefficient.
+              </li>
+              <li>
+                <strong>Scalability.</strong> No critic, no expensive search, and roughly the same cost as GRPO.
+              </li>
+            </ol>
+
+            <h2>The standard fixes, and why they fall short</h2>
+
+            <h3>Entropy bonuses</h3>
+            <p>
+              The classic RL answer is to add an exploration bonus to the reward, such as token-level entropy or a
+              count-based novelty term: maximize E[r(x, y) + &lambda; d(x, y)]. Entropy is the most direct lever,
+              since policy entropy collapses quickly in RL for reasoning and performance saturates as it does
+              (<a href="#ref-cui2025">Cui et al., 2025</a>). But token-level entropy is <em>local</em>. It makes
+              individual tokens more random, which is not the same as trying a different high-level strategy. In
+              practice it often makes entropy blow up without making more problems solvable. And adding the bonus
+              linearly treats exploration and exploitation as separate goals: a generation can score well either
+              by being correct or by being different, and the balance depends on a delicately tuned &lambda;.
+            </p>
+
+            <h3>Generous clipping</h3>
+            <p>
+              DAPO's "clip-higher" (<a href="#ref-yu2025">Yu et al., 2025</a>) raises PPO's upper clip bound
+              (&epsilon;<sub>high</sub> = 0.28 instead of 0.2), so low-probability tokens can grow faster and
+              entropy does not collapse. In Qu et al.'s experiments on hard math problems, both entropy
+              bonuses and clip-higher raised entropy substantially but did not clearly increase the number of
+              problems solved, and results were sensitive to &epsilon;<sub>high</sub>. Both tended to destabilize
+              optimization.
+            </p>
+
+            <h3>Learn on easy problems, transfer to hard ones</h3>
+            <p>
+              Another hope is that skills learned on easy problems, with short outputs, will transfer to hard ones,
+              with long outputs. Curricula do help when hard problems are reachable by extrapolating to longer
+              budgets. But mixing easy problems into training on truly hard ones did <em>not</em> transfer:
+              hard+easy plateaued at a lower level on the hard set than training on hard problems alone.
+            </p>
+            <p>
+              The explanation is <strong>ray interference</strong>
+              (<a href="#ref-schaul2019">Schaul et al., 2019</a>). When several tasks share parameters, the tasks
+              that already give learning signal dominate the updates, while tasks with no signal yet make no
+              progress, and the result is a plateau. As the model gets better at easy problems, the gradient comes
+              almost entirely from them, and the hard ones are starved. Easy problems alone cannot drive
+              exploration on very hard ones.
+            </p>
+
+            <h3>Optimize pass@k instead of pass@1</h3>
+            <p>
+              If the model is rewarded when <em>any</em> of k samples succeeds, it no longer needs every sample to
+              play it safe, which should encourage diversity
+              (<a href="#ref-walder2025">Walder &amp; Karkhanis, 2025</a>;
+              <a href="#ref-chow2024">Chow et al., 2024</a>;
+              <a href="#ref-chen2025">Chen et al., 2025</a>). These objectives help, but they only reshape reward on
+              problems the model can already solve sometimes. They do nothing when pass@k is zero. They also do
+              not address interference between prompts.
+            </p>
+
+            <h3>Use off-policy data</h3>
+            <p>
+              If the model cannot find solutions, give it some. The principled route is off-policy RL with
+              importance-sampling corrections for the distribution shift. But importance ratios over sequences in
+              a vocabulary-sized action space suffer variance explosion or unbounded bias
+              (<a href="#ref-liu2018">Liu et al., 2018</a>), which shows up in LLM training as gradient-norm
+              blow-up and entropy blow-up or collapse.
+            </p>
+            <p>
+              The conventional practical route is to <strong>warm-start with SFT</strong> on expert traces, then
+              run RL. The problem is a type mismatch: human-written solutions look nothing like the model's own
+              reasoning, so they are far off-policy. Training on them tends to cause entropy collapse
+              (<a href="#ref-zhang2025">Zhang et al., 2025</a>) and leaves the model worse at exploring. In Qu et
+              al.'s experiments, an SFT warm-start on filtered expert partial solutions ended up slightly
+              <em>below</em> RL on the hard problems alone.
+            </p>
+
+            <h2>POPE: condition on the expert, but learn on-policy</h2>
+            <p>
+              Privileged On-Policy Exploration (<a href="#ref-qu2025blog">Qu et al., 2025</a>;
+              <a href="#ref-qu2026">Qu et al., 2026</a>) keeps the useful part of expert data, which is that it
+              tells the model where to go, and throws away the harmful part, which is imitating off-policy tokens.
+            </p>
+            <ul>
+              <li>
+                For each hard problem, take a prefix of a human-written solution and put it <em>in the prompt</em>
+                as guidance: "You are given a problem and a partial solution", and the model continues from there.
+              </li>
+              <li>
+                The model <strong>never takes gradient updates on the guidance tokens</strong>. It only conditions
+                on them. Everything it is trained on is its own sampled continuation, so learning stays fully
+                on-policy.
+              </li>
+              <li>
+                Use the shortest prefix that gives the base model a non-zero success rate. Overly revealing
+                prefixes tend to hurt.
+              </li>
+              <li>
+                Train on a mix of unguided hard prompts and their guided versions, optionally with easy problems.
+              </li>
+            </ul>
+            <p>
+              Why does learning on guided prompts help on <em>unguided</em> ones? The authors' mental model is
+              <strong>stitching</strong>, a term from offline RL (<a href="#ref-fu2020">Fu et al., 2020</a>).
+              The guidance teleports the model to intermediate states from which reward is reachable, and the
+              model learns to succeed from those states. Reasoning models that verify and backtrack naturally
+              revisit states near the start of a solution. Once the model has learned what to do from those
+              states, an unguided rollout that wanders into one can finish the job. The prompt wording matters
+              here: when the model was instructed to continue without restating the guidance, guided accuracy rose
+              but transfer to unguided prompts fell.
+            </p>
+            <p>
+              The results reported in the blog post use Qwen3-4B-Instruct, trained on a hard set of math problems
+              that the base model failed on in all 128 attempts at a 32k-token budget:
+            </p>
+            <div class="table-scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Training data</th>
+                    <th>Hard pass@1</th>
+                    <th>Hard pass@16</th>
+                    <th>AIME25 pass@1</th>
+                    <th>HMMT25 pass@1</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr><td>Base model</td><td>0.57</td><td>7.42</td><td>48.13</td><td>29.06</td></tr>
+                  <tr><td>Hard</td><td>13.55</td><td>32.89</td><td>49.58</td><td>31.04</td></tr>
+                  <tr><td>Hard + easy</td><td>8.22</td><td>23.81</td><td>57.19</td><td>37.19</td></tr>
+                  <tr><td>Hard + guide (POPE)</td><td><strong>15.50</strong></td><td><strong>42.53</strong></td><td>53.12</td><td>37.81</td></tr>
+                  <tr><td>Hard + guide + easy (POPE)</td><td>14.32</td><td>38.93</td><td><strong>58.75</strong></td><td><strong>38.12</strong></td></tr>
+                </tbody>
+              </table>
+            </div>
+            <p>
+              Two things stand out. Adding easy problems hurts the hard set badly (13.55 &rarr; 8.22 pass@1), which
+              is ray interference in action. Adding guidance instead helps the hard set the most and largely
+              removes that interference, so the full POPE mix keeps hard-set performance while also giving the best
+              AIME and HMMT scores.
+            </p>
+
+            <div class="take">
+              <span class="take-label">My take</span>
+              <p>
+                POPE is a curriculum over <em>start states</em> rather than over problems. That links it to
+                <a href="unsupervised-environment-design.html">unsupervised environment design</a>: the prefix
+                length is a difficulty knob, and "the shortest prefix with non-zero success" is the same
+                frontier-of-competence rule that PLR and ACCEL use to choose levels. The obvious next step is to
+                make the prefix adaptive, shortening it as the model improves, until the guidance disappears.
+              </p>
+            </div>
+
+            <h2>Poly-EPO: reward the set, not the sample</h2>
+            <p>
+              POPE addresses problems with no successes. Poly-EPO
+              (<a href="#ref-orney2026">Hasan Orney et al., 2026</a>) addresses the other failure, collapse onto
+              one strategy, and does it without an exploration coefficient. The key move is to score a
+              <em>set</em> of generations jointly, building on polychromic objectives
+              (<a href="#ref-hamid2025">Hamid et al., 2025</a>).
+            </p>
+
+            <h3>Set RL</h3>
+            <p>
+              Sample n generations y<sub>1</sub>, &hellip;, y<sub>n</sub> for the same prompt x and score the set
+              with a function f(x, y<sub>1:n</sub>). The objective is the expected set score. Its policy gradient
+              gives every member of a set the same credit, f minus a baseline. In practice the method samples N
+              rollouts per prompt (N &gt; n), forms many sets of size n from them, and gives each rollout its
+              <strong>marginal set advantage</strong>: the average advantage of the sets that contain it. In
+              closed form,
+            </p>
+            <p class="formula">
+              A<sub>marg</sub>(x, y) = E<sub>y<sub>2:n</sub>&thinsp;~&thinsp;&pi;</sub>[ f(x, y, y<sub>2:n</sub>) ]
+              &minus; E<sub>y<sub>1:n</sub>&thinsp;~&thinsp;&pi;</sub>[ f(x, y<sub>1:n</sub>) ]
+            </p>
+            <p>
+              In words: how much better does a set get, on average, when it includes y? This scalar then replaces
+              the per-sample advantage in GRPO or PPO, and every token of y gets it. There is no critic. The paper
+              shows that this gives an unbiased estimate of the set-RL gradient, up to a positive constant.
+            </p>
+            <p>
+              A useful sanity check is to set f to pass@n, which is 1 if any member of the set is correct. With
+              success probability p, a correct generation gets A<sub>marg</sub> = (1 &minus; p)<sup>n</sup> &ge; 0,
+              and an incorrect one gets (1 &minus; p)<sup>n</sup> &minus; (1 &minus; p)<sup>n&minus;1</sup> &le; 0.
+              So pass@n training still punishes every wrong answer, however novel. Something more is needed.
+            </p>
+
+            <h3>The polychromic objective</h3>
+            <p>Poly-EPO scores a set by its mean reward times its diversity:</p>
+            <p class="formula">
+              f<sub>poly</sub>(x, y<sub>1:n</sub>) = [ (1/n) &Sigma;<sub>i</sub> r(x, y<sub>i</sub>) ] &middot;
+              d(x, y<sub>1:n</sub>), &nbsp;&nbsp; d = |{C(y<sub>1</sub>), &hellip;, C(y<sub>n</sub>)}| / n
+            </p>
+            <p>
+              Here C(y) is the strategy cluster of a generation. Clusters come from an LM judge that sees all N
+              rollouts for a prompt and groups them by high-level reasoning strategy, with few-shot examples
+              telling it to ignore tone and style. So d is the fraction of distinct strategies in the set, and it
+              costs one judge call per prompt.
+            </p>
+            <p>
+              Because the reward is multiplicative, a generation is valuable when it makes a set both accurate
+              <em>and</em> diverse. Crucially, <strong>an incorrect generation can still receive a positive
+              advantage if it is exploratory enough</strong>: a wrong answer using a new strategy raises the
+              diversity of every set it joins, and if those sets also contain correct answers, the product goes
+              up. That is optimism under uncertainty without an explicit bonus. The paper's decomposition of the
+              advantage contains a covariance term between a set's reward and its diversity, which is exactly the
+              "synergy" from the desiderata.
+            </p>
+            <p>
+              Compare additive reward shaping, A = r &minus; E[r] + &lambda;(d &minus; E[d]). A wrong answer has
+              r &minus; E[r] = &minus;p, so it gets positive advantage only if &lambda;(d &minus; E[d]) &gt; p.
+              Since d &le; 1, with &lambda; = 0.5 this is impossible once the model's accuracy p exceeds 0.5. As
+              the model improves, additive shaping stops rewarding exploration at exactly the point where it
+              starts to collapse. The set objective has no such threshold.
+            </p>
+
+            <h3>What it does in practice</h3>
+            <ul>
+              <li>
+                <strong>Math reasoning</strong> (Qwen3-4B-Base trained on POLARIS-53k, evaluated on AIME, HMMT,
+                BeyondAIME and Minerva): pass@k coverage improves by up to 20% over GRPO. GRPO and the additive
+                diversity baseline degrade as k grows, and the base model starts beating them from about k = 32.
+              </li>
+              <li>
+                <strong>Strategy count over training:</strong> the number of distinct correct strategies per
+                prompt keeps rising under Poly-EPO, while under GRPO it starts declining after about 200 steps.
+              </li>
+              <li>
+                <strong>Where generations diverge:</strong> Poly-EPO's samples branch apart earlier, while GRPO's
+                stay nearly identical for much longer.
+              </li>
+              <li>
+                <strong>Synthetic tasks</strong> (polynomial solving, multi-digit multiplication): GRPO quickly
+                collapses to a single successful strategy, while Poly-EPO finds more than five times as many.
+              </li>
+            </ul>
+            <p>
+              The authors list the limitations themselves: the LM judge can be reward-hacked, clustering all
+              rollouts in one judge call needs long context, and scaling laws over set size, rollout count and
+              number of sets are not yet understood.
+            </p>
+
+            <h2>Putting them side by side</h2>
+            <div class="table-scroll">
+              <table>
+                <thead>
+                  <tr><th>Method</th><th>Failure it targets</th><th>Extra ingredient</th><th>Main weakness</th></tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td>Entropy bonus</td><td>Entropy collapse</td><td>Coefficient &lambda;</td>
+                    <td>Local token noise, not new strategies; unstable</td>
+                  </tr>
+                  <tr>
+                    <td>Clip-higher</td><td>Entropy collapse</td><td>&epsilon;<sub>high</sub></td>
+                    <td>Sensitive to the threshold; no new solves</td>
+                  </tr>
+                  <tr>
+                    <td>Easy-to-hard mix</td><td>No signal on hard problems</td><td>Easier data</td>
+                    <td>Ray interference starves hard problems</td>
+                  </tr>
+                  <tr>
+                    <td>Pass@k objectives</td><td>Over-conservative sampling</td><td>None</td>
+                    <td>Useless when pass@k = 0</td>
+                  </tr>
+                  <tr>
+                    <td>SFT warm-start</td><td>No signal on hard problems</td><td>Expert traces</td>
+                    <td>Off-policy; entropy collapse</td>
+                  </tr>
+                  <tr>
+                    <td>POPE</td><td>No signal on hard problems</td><td>Partial expert solutions</td>
+                    <td>Needs privileged solutions</td>
+                  </tr>
+                  <tr>
+                    <td>Poly-EPO</td><td>Collapse onto one strategy</td><td>LM judge for strategy clusters</td>
+                    <td>Judge cost and hackability</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+
+            <div class="take">
+              <span class="take-label">My take</span>
+              <p>
+                POPE and Poly-EPO solve complementary halves of the problem. POPE gets the first success on a
+                problem the model cannot touch; Poly-EPO keeps the model from collapsing once successes arrive. A
+                natural combination is to run a set objective on guided prompts, so the model learns several ways
+                to continue from each privileged state, which should make stitching more robust. The weak point
+                in both is outside supervision: POPE needs human solutions, and Poly-EPO needs a judge to say what
+                counts as a "different strategy". For agents, I'd like to see the clusters come from the
+                environment itself, for example which tools were called or which states were visited, instead
+                of from a judge reading text.
+              </p>
+            </div>
+
+            <h2>Open questions</h2>
+            <ul>
+              <li>
+                <strong>Guidance without humans.</strong> Can a stronger model, a past checkpoint or the model's
+                own partial successes provide the privileged prefixes, so that POPE scales beyond curated
+                solutions?
+              </li>
+              <li>
+                <strong>Denser credit.</strong> Both methods still give one advantage to every token in a
+                generation. Process-level advantages from verifiers
+                (<a href="#ref-setlur2024">Setlur et al., 2024</a>) could say <em>where</em> an exploratory
+                trajectory went right.
+              </li>
+              <li>
+                <strong>Long-horizon agents.</strong> In multi-turn tool use, "strategy" and "start state" are
+                much richer than in single-answer math. How should both ideas carry over?
+              </li>
+              <li>
+                <strong>Does exploration compound?</strong> If RL keeps the model diverse, does that diversity
+                make the next round of hard problems reachable, so that capability keeps growing with compute
+                instead of plateauing?
+              </li>
+            </ul>
+
+            <h2>References</h2>
+            <ol class="references">
+              <li id="ref-deepseek2025">
+                DeepSeek-AI.
+                <a href="https://arxiv.org/abs/2501.12948" target="_blank" rel="noreferrer">DeepSeek-R1: Incentivizing Reasoning Capability in LLMs via Reinforcement Learning</a>.
+                arXiv:2501.12948, 2025.
+              </li>
+              <li id="ref-yue2025">
+                Y. Yue, Z. Chen, R. Lu, A. Zhao, Z. Wang, Y. Yue, et al.
+                <a href="https://arxiv.org/abs/2504.13837" target="_blank" rel="noreferrer">Does Reinforcement Learning Really Incentivize Reasoning Capacity in LLMs Beyond the Base Model?</a>
+                arXiv:2504.13837, 2025.
+              </li>
+              <li id="ref-qu2025blog">
+                Y. Qu, A. Setlur, V. Smith, R. Salakhutdinov, A. Kumar.
+                <a href="https://blog.ml.cmu.edu/2025/11/26/how-to-explore-to-scale-rl-training-of-llms-on-hard-problems/" target="_blank" rel="noreferrer">How to Explore to Scale RL Training of LLMs on Hard Problems?</a>
+                ML@CMU Blog, November 2025.
+              </li>
+              <li id="ref-setlur2025">
+                A. Setlur, M. Y. R. Yang, C. Snell, J. Greer, I. Wu, V. Smith, et al.
+                <a href="https://arxiv.org/abs/2506.09026" target="_blank" rel="noreferrer">e3: Learning to Explore Enables Extrapolation of Test-Time Compute for LLMs</a>.
+                arXiv:2506.09026, 2025.
+              </li>
+              <li id="ref-orney2026">
+                I. Hasan Orney, J. Ibn Hamid, S. S. Ramanujam, S. Wu, H. Hu, N. Goodman, D. Sadigh, C. Finn.
+                <a href="https://arxiv.org/abs/2604.17654" target="_blank" rel="noreferrer">Poly-EPO: Training Exploratory Reasoning Models</a>.
+                arXiv:2604.17654, 2026.
+              </li>
+              <li id="ref-cui2025">
+                G. Cui, Y. Zhang, J. Chen, L. Yuan, Z. Wang, Y. Zuo, et al.
+                <a href="https://arxiv.org/abs/2505.22617" target="_blank" rel="noreferrer">The Entropy Mechanism of Reinforcement Learning for Reasoning Language Models</a>.
+                arXiv:2505.22617, 2025.
+              </li>
+              <li id="ref-yu2025">
+                Q. Yu, Z. Zhang, R. Zhu, Y. Yuan, X. Zuo, Y. Yue, et al.
+                <a href="https://arxiv.org/abs/2503.14476" target="_blank" rel="noreferrer">DAPO: An Open-Source LLM Reinforcement Learning System at Scale</a>.
+                arXiv:2503.14476, 2025.
+              </li>
+              <li id="ref-schaul2019">
+                T. Schaul, D. Borsa, J. Modayil, R. Pascanu.
+                <a href="https://arxiv.org/abs/1904.11455" target="_blank" rel="noreferrer">Ray Interference: a Source of Plateaus in Deep Reinforcement Learning</a>.
+                arXiv:1904.11455, 2019.
+              </li>
+              <li id="ref-walder2025">
+                C. Walder, D. Karkhanis.
+                <a href="https://arxiv.org/abs/2505.15201" target="_blank" rel="noreferrer">Pass@K Policy Optimization: Solving Harder Reinforcement Learning Problems</a>.
+                arXiv:2505.15201, 2025.
+              </li>
+              <li id="ref-chow2024">
+                Y. Chow, G. Tennenholtz, I. Gur, V. Zhuang, B. Dai, S. Thiagarajan, et al.
+                <a href="https://arxiv.org/abs/2412.15287" target="_blank" rel="noreferrer">Inference-Aware Fine-Tuning for Best-of-N Sampling in Large Language Models</a>.
+                arXiv:2412.15287, 2024.
+              </li>
+              <li id="ref-chen2025">
+                Z. Chen, X. Qin, Y. Wu, Y. Ling, Q. Ye, W. X. Zhao, et al.
+                <a href="https://arxiv.org/abs/2508.10751" target="_blank" rel="noreferrer">Pass@k Training for Adaptively Balancing Exploration and Exploitation of Large Reasoning Models</a>.
+                arXiv:2508.10751, 2025.
+              </li>
+              <li id="ref-liu2018">
+                Q. Liu, L. Li, Z. Tang, D. Zhou.
+                <a href="https://arxiv.org/abs/1810.12429" target="_blank" rel="noreferrer">Breaking the Curse of Horizon: Infinite-Horizon Off-Policy Estimation</a>.
+                arXiv:1810.12429, 2018.
+              </li>
+              <li id="ref-zhang2025">
+                W. Zhang, Y. Xie, Y. Sun, Y. Chen, G. Wang, Y. Li, et al.
+                <a href="https://arxiv.org/abs/2508.11408" target="_blank" rel="noreferrer">On-Policy RL Meets Off-Policy Experts: Harmonizing Supervised Fine-Tuning and Reinforcement Learning via Dynamic Weighting</a>.
+                arXiv:2508.11408, 2025.
+              </li>
+              <li id="ref-qu2026">
+                Y. Qu, A. Setlur, V. Smith, R. Salakhutdinov, A. Kumar.
+                <a href="https://arxiv.org/abs/2601.18779" target="_blank" rel="noreferrer">POPE: Learning to Reason on Hard Problems via Privileged On-Policy Exploration</a>.
+                arXiv:2601.18779, 2026.
+              </li>
+              <li id="ref-fu2020">
+                J. Fu, A. Kumar, O. Nachum, G. Tucker, S. Levine.
+                <a href="https://arxiv.org/abs/2004.07219" target="_blank" rel="noreferrer">D4RL: Datasets for Deep Data-Driven Reinforcement Learning</a>.
+                arXiv:2004.07219, 2020.
+              </li>
+              <li id="ref-hamid2025">
+                J. Ibn Hamid, I. Hasan Orney, E. Xu, C. Finn, D. Sadigh.
+                <a href="https://arxiv.org/abs/2509.25424" target="_blank" rel="noreferrer">Polychromic Objectives for Reinforcement Learning</a>.
+                arXiv:2509.25424, 2025.
+              </li>
+              <li id="ref-setlur2024">
+                A. Setlur, C. Nagpal, A. Fisch, X. Geng, J. Eisenstein, R. Agarwal, et al.
+                <a href="https://arxiv.org/abs/2410.08146" target="_blank" rel="noreferrer">Rewarding Progress: Scaling Automated Process Verifiers for LLM Reasoning</a>.
+                arXiv:2410.08146, 2024.
+              </li>
+            </ol>
+          </div>
+        </article>
+      </div>
+    </main>
+
+    <footer class="footer">
+      <div class="wrap">
+        <p>&copy; <span id="year"></span> Utsav Dhanuka. Amherst, Massachusetts.</p>
+      </div>
+    </footer>
+
+    <script src="../script.js"></script>
+  </body>
+</html>
