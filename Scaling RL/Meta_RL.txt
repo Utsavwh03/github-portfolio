@@ -1,0 +1,112 @@
+Summary of Multi Task RL 
+1) can we train generalist policies to do many tasks not just one 
+2) Improve Data & Sample efficiency by leveraging common knowledge accross tasks with the same underlying structure.
+3) Zero-shot fast adaptation to new tasks.
+
+1) Different tasks can be Different MDPs 
+2) Use a tas identifier to distinguish between different tasks s=(s_bar,Z_i) 
+
+pie_theta(a/s_bar) ----> pie_theta(a/s_bar,Z_i)
+
+We can have per task replay buffer 
+-  share data across tasks.
+
+Use hindsight relabelling . One particular state in task Ti can be used in Task T_j 
+Weight sharing                 | Data Sharing 
+Train network to do all tasks,|Add data collected for one task to buffer for another
+  conditioned on zi|   by relabeling the reward and task identifier
+
+
+
+Goal and Objectives :
+Deep RL is very data-hungry, and the policies it learns don’t transfer well. Meta-RL tries to fix this by treating the RL algorithm itself 
+as something to be learned. You run a slow, sample-inefficient learning process (the outer loop, or meta-training) over many tasks. 
+The goal is to produce a fast, sample-efficient RL algorithm (the inner loop, or adaptation) that can quickly learn a new task from the same distribution.
+
+
+Framing Transfer Learning :
+1 Forward Transfer : learn polocies that transfer effectively . train on a source task then finetune on a target task 
+2 Multi Task Transfer : train on many task, trasnfer to a new task :  Task prompt/descriptor z_i needs to capture task structure for zero-shot transfer 
+3. Meta-Learning: learn to learn on many tasks. 
+ a)  Accounts for the fact that we’ll be adapting to a new task during training! 
+ b)  The “task descriptor” is a few data examples provided in-context
+
+For (1): Source and target tasks must be similar
+For (2) and (3): Target task must be similar to the distribution of training tasks
+
+Meta-Train Time: Optimize $\pi^{\text{exp}}$ and $\pi^{\text{task}}$ jointly across a distribution of training MDPs so that when $\pi^{\text{exp}}$ gathers a small amount of data, $\pi^{\text{task}}$ achieves high expected return on the task.
+Meta-Test Time: Given a brand-new, unseen MDP drawn from the same task distribution, run $\pi^{\text{exp}}$ to collect $\mathcal{D}_{\text{tr}}$, adapt to $\pi^{\text{task}}$, and solve the MDP without running standard RL training from scratch.
+Key assumption: Meta-testing MDPs come from same task distribution as meta-training MDPs
+Exploration–Exploitation Trade-off: Unlike standard supervised meta-learning where $\mathcal{D}_{\text{tr}}$ is handed to the model statically, a meta-RL agent must actively decide which actions to take to generate informative transitions
+for $\mathcal{D}_{\text{tr}}$ before switching to exploiting that knowledge.
+
+pie_task and pie_exp can be the same policy or different.
+
+Task distribution for trainign can be any tasks but inpractise S and A to be shared across all tasks & only R(s,a) and transitions dynamics are different
+Meta RL learns a function f that maps data D to policy phi . Instead of designing f it learns it or parts of it .Humans dont design f . They design trainign envs and choosing hwo to parameterise f.
+
+Inner Loop : f (learned) itself
+Outer Loop : procedure that learns f (meta training)
+
+Evaluating the learned f of new tasks is what meta testing is .
+
+There are roughly three types of meta rl methods 
+1) Parameterised Policy Gradient methods (MAML)
+PPG methods are often sample-inefficient during meta-training as well,
+because the outer-loop generally relies on on-policy evaluation, rather
+than an off-policy method that can reuse data efficiently.
+They generalise better beacuse of on-policy gradient type inner loop. 
+2) Black Box Meta RL  (RL^2)
+Struggle to generaliseoutside of p(M) 
+
+3) Task inference 
+ Realted to Black Box methods subset of them, they aim to identify the MDP or task to which the agent must adapt to in the iner loop. While the agent ultimately acts to
+maximize reward, the entire purpose of the inner-loop can be described
+as identifying the task . One way could be adding superbised loss so that it predicts soem estimate of the task Cm 
+
+
+MAML meta-learns a policy initialisation so that a few policy-gradient steps adapt it well to a new task.
+RL² uses a recurrent network whose hidden state persists across episodes, so the “learning” happens inside the network’s activations.
+
+MAML	RL²
+Meta-parameters $\theta$	The policy's initial weights, $\phi_0$	The weights of the RNN (and related networks)
+Task parameters $\phi$	Weights after one or more policy-gradient steps	The RNN's hidden state
+How the inner loop learns	Gradient descent, a hand-designed rule	Updating activations, a fully learned rule
+Update frequency	After whole episodes	Every timestep
+
+In MAML, most of the learning algorithm is fixed by hand and only the starting point is learned. In RL², the entire learning procedure lives in the network's weights. 
+This contrast is the "generalisation versus specialisation" spectrum
+
+
+The two groups of parameters
+
+Think of the policy as a neural network. Within a single trial (one task, a few episodes), its parameters divide into:
+
+Shared parameters. These are learned during meta-training by the outer loop and then frozen for the whole trial. They encode general skills that are useful in every task.
+Adapted (task) parameters. These are reset at the start of each trial and updated by the inner loop as data comes in. They encode whatever distinguishes this particular task.
+
+Suppose the policy network has about 10,000 weights. Here are three ways to set up adaptation:
+
+Approach	What gets adapted	Size	Example method
+Adapt everything	All weights in the network	~10,000 numbers	MAML
+Adapt the last layer	Only the output layer's weights and biases	~100 numbers	ANIL (Raghu et al., 2020)
+Adapt a context vector	A small extra input to the network	e.g. 2 numbers	CAVIA (Zintgraf et al., 2019)
+
+RL² does the same thing differently
+
+Black box methods have the same split, even though there's no gradient step in the inner loop. 
+In RL², the RNN's weights are the shared parameters, learned in the outer loop and fixed during a trial.
+ The RNN's hidden state is the adapted parameter vector. It starts empty at the beginning of each trial 
+ and changes at every timestep as the agent sees new states, actions and rewards. The hidden state plays 
+ the role of the context vector, but it's updated by the network's own learned dynamics rather than by gradient descent.
+
+PODMP Formulisation 
+in meta rl probles the agent is dropped into a task sampled from $p(\mathcal{M})$ and is not told which task it is. It can see the ordinary state (its position, the objects around it),
+ but the thing that matters most, the reward function and dynamics of this particular task, is invisible. The task must be figured out from experience .
+
+Black box methods take the history route. The inner loop $f_\theta$ (e.g. an RNN) and the policy it produces are combined into one history-dependent policy, $\pi_\theta(a \mid \tau)$. RL² is exactly this. It doesn't use the special structure of meta-RL, but POMDP theory guarantees that a history-dependent policy is sufficient to be optimal. This is the theoretical reason RL² works at all, and why a Markov policy conditioning on the current state alone would not.
+
+Task inference methods take the belief route. The inner loop is trained to estimate the belief, $\hat{b} = f_\theta(\tau)$, and the policy acts on that estimate: $\pi_\theta(a \mid \hat{b})$. Because the form of the sufficient statistic is known in advance (a distribution over tasks), the method can be built and trained to target it directly. Examples are VariBAD and PEARL.
+
+
+ 
