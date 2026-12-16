@@ -178,12 +178,63 @@
               it.
             </p>
 
+            <h2>Three families of meta-RL methods</h2>
+            <p>
+              Meta-RL methods differ mainly in how they build the inner loop <em>f<sub>&theta;</sub></em>, and they
+              fall roughly into three families (<a href="#ref-beck2023">Beck et al., 2023</a>):
+            </p>
+            <ol>
+              <li>
+                <strong>Parameterised policy gradient (PPG) methods</strong>, such as MAML
+                (<a href="#ref-finn2017">Finn et al., 2017</a>). The inner loop is an ordinary policy-gradient
+                algorithm, and meta-learning only tunes parts of it, such as its initialisation. Because the inner
+                loop is a real RL algorithm, these methods generalise better to tasks somewhat outside the
+                training distribution. The cost is meta-training efficiency: the outer loop has to evaluate the
+                adapted policy on-policy, so it cannot reuse old data the way off-policy methods do.
+              </li>
+              <li>
+                <strong>Black-box methods</strong>, such as RL&sup2;
+                (<a href="#ref-duan2016">Duan et al., 2016</a>). The inner loop is a general function approximator,
+                usually a recurrent network or a transformer, that reads the experience so far and outputs actions.
+                Nothing about the learning rule is fixed by hand, which makes them flexible and fast to adapt, but
+                they struggle to generalise outside the training task distribution <em>p</em>(&#8499;).
+              </li>
+              <li>
+                <strong>Task-inference methods</strong>, a subset of black-box methods with a specific purpose for
+                the inner loop: identify which task the agent is in. The agent still acts to maximise reward, but
+                adaptation is framed as working out the task from experience. One direct way is to add a
+                supervised loss that trains the inner loop to predict the task, such as its identity or its
+                parameters <em>c<sub>&#8499;</sub></em>, which are known during meta-training
+                (<a href="#ref-humplik2019">Humplik et al., 2019</a>). Others, such as PEARL and VariBAD below,
+                learn a task representation without labels.
+              </li>
+            </ol>
+            <div class="table-scroll">
+              <table>
+                <thead>
+                  <tr><th>Family</th><th>Inner loop</th><th>Strength</th><th>Weakness</th></tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td>PPG (MAML)</td><td>Policy gradient, partly meta-learned</td>
+                    <td>Generalises beyond <em>p</em>(&#8499;)</td><td>Sample-inefficient meta-training</td>
+                  </tr>
+                  <tr>
+                    <td>Black-box (RL&sup2;)</td><td>A learned sequence model</td>
+                    <td>Flexible, fast adaptation</td><td>Poor generalisation outside <em>p</em>(&#8499;)</td>
+                  </tr>
+                  <tr>
+                    <td>Task inference (PEARL, VariBAD)</td><td>A learned task estimator plus a policy</td>
+                    <td>Exploits the structure of the problem</td><td>Depends on the task representation</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+
             <h2>Two ends of a spectrum: MAML and RL&sup2;</h2>
             <p>
-              Two classic methods show how differently <em>f<sub>&theta;</sub></em> can be built. MAML
-              (<a href="#ref-finn2017">Finn et al., 2017</a>) meta-learns a policy initialisation, chosen so that a
-              few policy-gradient steps from it adapt well to a new task. RL&sup2;
-              (<a href="#ref-duan2016">Duan et al., 2016</a>) uses a recurrent network whose hidden state persists
+              The first two families meet in a direct comparison. MAML meta-learns a policy initialisation, chosen so that a
+              few policy-gradient steps from it adapt well to a new task. RL&sup2; uses a recurrent network whose hidden state persists
               across episodes, so the "learning" happens inside the network's activations.
             </p>
             <div class="table-scroll">
@@ -374,6 +425,11 @@
                 Y. Duan, J. Schulman, X. Chen, P. L. Bartlett, I. Sutskever, P. Abbeel.
                 <a href="https://arxiv.org/abs/1611.02779" target="_blank" rel="noreferrer">RL&sup2;: Fast Reinforcement Learning via Slow Reinforcement Learning</a>.
                 arXiv:1611.02779, 2016.
+              </li>
+              <li id="ref-humplik2019">
+                J. Humplik, A. Galashov, L. Hasenclever, P. A. Ortega, Y. W. Teh, N. Heess.
+                <a href="https://arxiv.org/abs/1905.06424" target="_blank" rel="noreferrer">Meta Reinforcement Learning as Task Inference</a>.
+                arXiv:1905.06424, 2019.
               </li>
               <li id="ref-raghu2019">
                 A. Raghu, M. Raghu, S. Bengio, O. Vinyals.

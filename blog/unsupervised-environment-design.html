@@ -96,24 +96,76 @@
               useless training example.
             </p>
             <p>
-              PAIRED (<a href="#ref-dennis2020">Dennis et al., 2020</a>) fixes this with <strong>regret</strong>. It trains three agents: an
-              environment adversary, a <em>protagonist</em> that learns on the generated environments, and an
-              <em>antagonist</em> that is allied with the adversary. The adversary's reward is the gap between the
-              two agents:
+              PAIRED (<a href="#ref-dennis2020">Dennis et al., 2020</a>) starts by formalising the setting as an
+              <strong>underspecified POMDP</strong>: an ordinary POMDP plus a set of free parameters &theta;, such
+              as where the walls, the goal and the start go in a maze. An environment generator chooses &theta;, and
+              the question is how to choose it during training so that the agent learns a policy that transfers
+              zero-shot to environments it has never seen. PAIRED's answer is <strong>regret</strong>, and it uses
+              three agents:
             </p>
-            <p class="formula">regret(&theta;) &asymp; return<sub>antagonist</sub>(&theta;) &minus; return<sub>protagonist</sub>(&theta;)</p>
+            <ul>
+              <li>
+                <strong>The adversary</strong> (environment generator) is itself an RL policy that builds the
+                environment step by step. In the MiniGrid mazes it places the agent's start position first, then
+                the goal, then one obstacle per step, observing the partly built grid as it goes.
+              </li>
+              <li><strong>The protagonist</strong> is the agent we actually care about.</li>
+              <li>
+                <strong>The antagonist</strong> is a second agent that plays the same environments but is allied
+                with the adversary.
+              </li>
+            </ul>
             <p>
-              The antagonist acts as a witness that the environment is solvable. If an environment is impossible,
-              the antagonist fails too and regret is zero. If it is trivial, both succeed and regret is again zero.
-              Regret is high only when the environment is solvable but the protagonist cannot solve it yet, which is
-              exactly the region where there is something to learn.
+              Both agents play the generated environment, and regret is estimated as the antagonist's
+              <em>best</em> episode minus the protagonist's <em>average</em>:
+            </p>
+            <p class="formula">
+              Regret(&theta;) &asymp; max<sub>&tau;<sup>A</sup></sub> U<sup>&theta;</sup>(&tau;<sup>A</sup>)
+              &minus; E<sub>&tau;<sup>P</sup></sub>[ U<sup>&theta;</sup>(&tau;<sup>P</sup>) ]
+            </p>
+            <div class="table-scroll">
+              <table>
+                <thead>
+                  <tr><th>Agent</th><th>Reward</th><th>How it earns it</th></tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td>Adversary</td><td>+Regret</td>
+                    <td>One reward for the whole environment, once both agents have played it</td>
+                  </tr>
+                  <tr>
+                    <td>Antagonist</td><td>+Regret</td>
+                    <td>By actually solving the environment the adversary built</td>
+                  </tr>
+                  <tr>
+                    <td>Protagonist</td><td>&minus;Regret</td>
+                    <td>
+                      By doing well itself; since the antagonist's term does not depend on the protagonist, this is
+                      equivalent to maximising its own return
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <p>All three are trained with PPO.</p>
+            <p>
+              The antagonist is what makes this work. For the adversary to earn any reward, the antagonist has to
+              solve the environment, so a high-regret environment comes with a demonstration that it is solvable.
+              If an environment is impossible, the antagonist fails too and regret is zero. If it is trivial, both
+              succeed and regret is again zero. Regret is high only when the environment is solvable but the
+              protagonist cannot solve it yet, which is exactly the region where there is something to learn. As
+              the protagonist improves, that region moves, so the difficulty of the generated environments adapts
+              to the agent's learning progress automatically.
             </p>
             <p>
-              Because the protagonist minimises the regret that the adversary maximises, the game pushes the
-              protagonist towards a <em>minimax-regret</em> policy: one that does close to as well as possible on
-              every environment the generator can produce, rather than well on average and badly on the tail. That
-              robustness is what shows up as better zero-shot transfer to hand-designed test environments that were
-              never in training.
+              The theory makes this precise. At a Nash equilibrium of the game, the protagonist plays a
+              <em>minimax-regret</em> policy: the policy whose worst-case regret over all environments is as small as
+              possible. Compare the <em>maximin</em> principle behind a purely adversarial generator, which maximises
+              worst-case return. A maximin agent can be dragged towards environments nobody can solve, where every
+              policy is equally bad. A minimax-regret agent cannot: whenever some policy can succeed in an
+              environment, it is penalised for failing there, and environments where no policy succeeds cost it
+              nothing. That robustness is what shows up as better zero-shot transfer to hand-designed test
+              environments that were never in training.
             </p>
             <p>
               A related line of work replays rather than generates. Prioritized Level Replay
@@ -219,7 +271,9 @@
               <code>reset()</code>/<code>step()</code> interface. The transition function and the reward function
               both live inside that program, so environments can be long-horizon and interactive rather than
               single-turn questions. In the other role it is the Reasoning Agent, which is trained with RL to act in
-              those environments using the environment's own reward for task correctness.
+              those environments using the environment's own reward for task correctness. Each self-play cycle
+              first collects Environment Designer trajectories, then Reasoning Agent trajectories in the
+              environments it generated, and both roles are updated with RL.
             </p>
             <p>
               The interesting part is how the designer is rewarded. Along with each environment, it emits a
