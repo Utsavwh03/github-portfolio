@@ -624,6 +624,12 @@ nav {
   padding: 0.2rem 0.75rem;
 }
 
+.venues .venue-main {
+  color: var(--paper, #fff);
+  background: var(--cobalt);
+  font-weight: 650;
+}
+
 .venues .venue-pending {
   color: var(--graphite);
   background: transparent;
