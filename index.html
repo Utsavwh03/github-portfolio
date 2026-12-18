@@ -147,15 +147,25 @@
                 <h3>Graduate Researcher, SCALAR Lab</h3>
                 <p class="role-meta">UMass Amherst, advised by Prof. Scott Niekum<br />Jan 2026 to present</p>
               </div>
-              <p>My work here started with HExA (ICLR 2027) and continues in two directions:</p>
+              <p>My work here started with HExA (ICLR 2027) and continues in two follow-up projects:</p>
               <ul class="plain">
                 <li>
-                  <strong>Gradient-based follow-ups to HExA.</strong> Moving skills that agents discover in context
-                  into the model's weights with RL post-training, and studying what is kept and what is forgotten.
+                  <strong>Meta-RL for self-improving agents</strong> (with Anirudh Goyal and Scott Niekum).
+                  Training language-model agents to get better at learning from experience, not just at the task in
+                  front of them. We frame self-improvement as a meta-RL problem and jointly train task-solving and
+                  self-improvement behaviors, so agents explore unfamiliar environments, diagnose their failures,
+                  and build persistent skills, memories and executable harnesses. A cost-aware meta-learning
+                  objective rewards gains in future held-out performance across sequences of interactions, with
+                  training spanning diverse environment families and intermediate learning states. Evaluation uses
+                  interactive games and procedural physics environments, and measures how efficiently agents acquire
+                  capabilities, whether they keep improving over long horizons, how they adapt under tight
+                  interaction budgets, and whether their exploration and adaptation strategies generalize to unseen
+                  environments.
                 </li>
                 <li>
-                  <strong>Foundation-model priors for exploration.</strong> Using pretrained models to propose where
-                  to explore in hard environments, paired with unsupervised RL objectives.
+                  <strong>Interleaved in-context and parametric learning through UED</strong> (advised by Scott
+                  Niekum). Interleaving what an agent learns in context with updates to its weights, using
+                  unsupervised environment design to generate the environments it learns from.
                 </li>
               </ul>
             </div>
