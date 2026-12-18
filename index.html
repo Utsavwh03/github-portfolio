@@ -151,21 +151,17 @@
               <ul class="plain">
                 <li>
                   <strong>Meta-RL for self-improving agents</strong> (with Anirudh Goyal and Scott Niekum).
-                  Training language-model agents to get better at learning from experience, not just at the task in
-                  front of them. We frame self-improvement as a meta-RL problem and jointly train task-solving and
-                  self-improvement behaviors, so agents explore unfamiliar environments, diagnose their failures,
-                  and build persistent skills, memories and executable harnesses. A cost-aware meta-learning
-                  objective rewards gains in future held-out performance across sequences of interactions, with
-                  training spanning diverse environment families and intermediate learning states. Evaluation uses
-                  interactive games and procedural physics environments, and measures how efficiently agents acquire
-                  capabilities, whether they keep improving over long horizons, how they adapt under tight
-                  interaction budgets, and whether their exploration and adaptation strategies generalize to unseen
-                  environments.
+                  Framing self-improvement as meta-RL: agents are trained to get better at learning from experience,
+                  by exploring, diagnosing failures and building persistent skills, memories and harnesses, with a
+                  cost-aware objective that rewards gains in future held-out performance. Evaluated on interactive
+                  games and procedural physics environments.
                 </li>
                 <li>
                   <strong>Interleaved in-context and parametric learning through UED</strong> (advised by Scott
-                  Niekum). Interleaving what an agent learns in context with updates to its weights, using
-                  unsupervised environment design to generate the environments it learns from.
+                  Niekum). An environment designer generates tasks at the agent's learning frontier, scored by
+                  regret in the spirit of PAIRED and SPADE, while the agent alternates between learning in context
+                  and consolidating what it learned into its weights, so the curriculum and both kinds of learning
+                  improve together.
                 </li>
               </ul>
             </div>
