@@ -191,9 +191,9 @@
               <figure class="hexa-fig">
                 <div id="teaser-anim" class="teaser-anim" hidden></div>
                 <img id="teaser-static" src="assets/hexa_final.png" width="1918" height="712"
-                  alt="Overview of the HExA framework: (a) ReAct, (b) HExA meta-episodes building a skill bank, (c) skill transfer to unseen harder tasks" />
+                  alt="Overview of the HExA framework: (a) baseline ReAct with independent episodes, (b) HExA meta-episodes evolving a Skill Bank, (c) per-task Skill Banks synthesized for zero-shot transfer to harder unseen tasks" />
                 <figcaption>
-                  <span>(a) ReAct solves every episode from scratch. (b) HExA runs rounds of episodes, and after each round an evolver distills the trajectories into a skill bank that conditions the next round. (c) Banks from several tasks are synthesized into one bank for zero-shot transfer to a harder, unseen task.</span>
+                  <span><strong>Overview of the HExA framework.</strong> <strong>(a) Baseline ReAct:</strong> each episode is solved independently through alternating tool calls, ending in success or failure, with no learning across episodes. <strong>(b) HExA:</strong> episodes run in successive rounds of meta-episodes, and an evolver distills trajectories into a Skill Bank of reusable skills and recurring mistakes that conditions later episodes and is refined with repeated interaction. <strong>(c) Transfer to unseen tasks:</strong> each source task builds its own Skill Bank, and the evolver synthesizes them into a single bank for zero-shot transfer to harder target tasks, with no target trajectories used to build it.</span>
                   <span id="teaser-controls" class="teaser-controls" hidden>
                     <button type="button" id="teaser-play" class="replay">Pause</button>
                     <button type="button" id="teaser-view" class="replay">Show static figure</button>
