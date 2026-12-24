@@ -948,6 +948,17 @@ nav {
   white-space: pre-wrap;
 }
 
+.post-body pre.code {
+  white-space: pre;
+}
+
+.post-body mjx-container[display="true"] {
+  overflow-x: auto;
+  overflow-y: hidden;
+  max-width: 100%;
+  padding: 0.15rem 0;
+}
+
 .post-body code {
   font-size: 0.92em;
 }
