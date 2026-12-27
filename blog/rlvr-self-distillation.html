@@ -1,0 +1,355 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>RLVR Meets On-Policy Self-Distillation | Utsav Dhanuka</title>
+    <meta
+      name="description"
+      content="Notes on combining RLVR with on-policy self-distillation (OPSD): OPSD, SDPO, RLSD, SDAR, Skill-SD and the 2026 follow-ups for reasoning and multi-turn LLM agents."
+    />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,400..800&family=Source+Serif+4:ital,opsz,wght@0,8..60,400..600;1,8..60,400&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="../style.css" />
+    <script>
+      // Apply the saved theme before first paint to avoid a flash.
+      try {
+        var t = localStorage.getItem("utsav-theme");
+        if (t === "light" || t === "dark") document.documentElement.setAttribute("data-theme", t);
+      } catch (e) {}
+    </script>
+    <script>
+      window.MathJax = { tex: { inlineMath: [["\\(", "\\)"]], displayMath: [["\\[", "\\]"]] }, chtml: { scale: 0.95 } };
+    </script>
+    <script src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-chtml.js" async></script>
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+
+    <header class="topbar">
+      <div class="wrap topbar-inner">
+        <a class="wordmark" href="../">Utsav Dhanuka</a>
+        <nav aria-label="Primary">
+          <ul class="nav">
+            <li><a href="../#research">Research</a></li>
+            <li><a href="../#publications">Publications</a></li>
+            <li><a href="./">Writing</a></li>
+            <li><a href="../#contact">Contact</a></li>
+          </ul>
+        </nav>
+        <button id="themeToggle" class="theme-toggle" type="button" aria-label="Switch color theme">
+          <span class="theme-toggle-dot" aria-hidden="true"></span>
+          <span class="theme-toggle-label">Dark</span>
+        </button>
+      </div>
+    </header>
+
+    <main id="main">
+      <div class="wrap">
+        <article class="post">
+          <a class="post-back" href="./">&larr; All writing</a>
+
+          <header class="post-header">
+            <h1 class="post-title">RLVR meets on-policy self-distillation: dense credit from a privileged self</h1>
+            <p class="post-dek">
+              Verifiers give a sparse signal you can trust; a copy of the model that sees the answer gives a dense
+              one you can't fully trust. How 2026's papers (OPSD, SDPO, RLSD, SDAR, Skill-SD and their follow-ups)
+              combine the two, why naive combinations collapse, and what changes for multi-turn agents.
+            </p>
+            <p class="post-date">Utsav Dhanuka &middot; December 2026</p>
+          </header>
+
+          <div class="post-body">
+<blockquote>
+<p><strong>Core idea.</strong> RLVR gives the model a reliable but sparse signal: one verified scalar per rollout. On-policy self-distillation (OPSD) gives it a dense but unreliable one: a token-by-token comparison between the model and a copy of itself that sees training-only privileged context. The 2026 papers on this question converge on one answer: <strong>let the verifier decide the direction of the update, and let the privileged teacher decide how much of it each token gets</strong>.</p>
+</blockquote>
+<p>These notes cover the line of work that combines reinforcement learning with verifiable rewards (RLVR) and on-policy self-distillation. It started with reasoning benchmarks and is now moving into multi-turn agents. I started from three papers, <a href="#ref-sdar">SDAR</a>, <a href="#ref-skillsd">Skill-SD</a> and <a href="#ref-rlsd">RLSD</a>, and filled in what came before and after them. For the broader context on why sparse rewards stall on hard problems, see my post on <a href="exploration-in-rl-for-llms.html">exploration in RL for LLMs</a>. For the policy-gradient machinery used throughout, see the <a href="policy-gradients.html">policy-gradients notes</a>.</p>
+
+<h2>1. Two signals, two failure modes</h2>
+<p>Two training signals are available:</p>
+<ul>
+<li><strong>RLVR</strong> (GRPO and its relatives) gives task-level optimization grounded in the environment or the verifier. The signal is trustworthy: a passing unit test is a passing unit test. But every token in the rollout gets the same advantage. In a 30-turn agent episode, one bit of outcome is spread over thousands of tokens, and groups where every rollout fails (or every rollout succeeds) give no gradient at all.</li>
+<li><strong>On-policy distillation (OPD)</strong> samples from the student and asks a teacher to score every token the student wrote (<a href="#ref-gkd">Agarwal et al., 2023</a>; <a href="#ref-tml">Thinking Machines, 2025</a>). That gives dense, per-token supervision on the states the student actually visits. Classic OPD needs a separate, stronger teacher.</li>
+</ul>
+<p><strong>On-policy self-distillation</strong> drops the separate teacher. The teacher is <em>the same model</em> with extra context \(c^+\) that the student never sees: a reference solution, environment feedback, a retrieved skill. Writing \(s_t = (x, y_{&lt;t})\) for the student's state and \(s_t^+ = (x, c^+, y_{&lt;t})\) for the teacher's, everything below is built from one quantity, the <strong>teacher-student gap</strong> on the token the student sampled:</p>
+<p>\[\Delta_t \;=\; \operatorname{sg}\!\Big(\log \pi_\theta(y_t \mid s_t^+) \;-\; \log \pi_\theta(y_t \mid s_t)\Big)\]</p>
+<p>Here \(\operatorname{sg}\) is stop-gradient. If \(\Delta_t &gt; 0\), the informed copy of the model likes this token more than the uninformed one does: the token is <em>endorsed</em>. If \(\Delta_t &lt; 0\), the informed copy would not have written it: the token is <em>rejected</em>. A single-sample estimate of the reverse KL at step \(t\) is \(-\Delta_t\).</p>
+<p>The appeal is clear: a dense credit signal with no extra model and no reward model. The catch, which takes up most of this post, is that the informed copy is not an oracle. It can leak the answer, change the style of the output, or misread a bad skill. In multi-turn settings its signal gets worse as the student drifts.</p>
+
+<h2>2. The foundations (January–February 2026)</h2>
+<p>Three papers set up the paradigm within days of each other, each with a different kind of privileged context.</p>
+<div class="table-scroll"><table>
+<thead><tr><th>Method</th><th>Privileged context \(c^+\)</th><th>Loss</th><th>Headline</th></tr></thead>
+<tbody>
+<tr><td><a href="#ref-opsd">OPSD</a> (Zhao et al.)</td><td>Reference solution \(y^\star\)</td><td>Per-token divergence between \(p_T(\cdot\mid x, y^\star, \hat y_{&lt;n})\) and \(p_S(\cdot\mid x, \hat y_{&lt;n})\), full vocabulary, on student samples. The teacher is fixed to the initial policy.</td><td>Qwen3-1.7B, average of AIME24/25 and HMMT25: base 37.1, GRPO peak 37.7, OPSD peak 43.4</td></tr>
+<tr><td><a href="#ref-sdpo">SDPO</a> (Hübotter et al.)</td><td>Rich feedback: runtime errors, failed tests, judge critiques, or a successful sibling rollout</td><td>\(\sum_t \mathrm{KL}\big(\pi_\theta(\cdot\mid x,y_{&lt;t}) \,\|\, \operatorname{sg}\,\pi_\theta(\cdot\mid x,f,y_{&lt;t})\big)\)</td><td>LiveCodeBench v6, Qwen3-8B: 48.8% vs 41.2% for GRPO; matches GRPO's final accuracy with 4&times; fewer generations</td></tr>
+<tr><td><a href="#ref-sdft">SDFT</a> (Shenfeld et al.)</td><td>An expert demonstration</td><td>On-policy distillation from the demonstration-conditioned self</td><td>Learns new skills with less forgetting than SFT; a continual-learning angle</td></tr>
+</tbody></table></div>
+<p>SDPO makes the link to RL explicit. Its gradient is a policy gradient with a per-token advantage</p>
+<p>\[A^{\text{SDPO}}_{t}(\hat y) \;=\; \log \frac{\pi_\theta(\hat y \mid x, f, y_{&lt;t})}{\pi_\theta(\hat y \mid x, y_{&lt;t})},\]</p>
+<p>which is just \(\Delta_t\) with feedback as the privileged context, plugged in where GRPO uses a constant sequence-level advantage. OPSD has the same sampled-token variant (its Eq. 9). This is why the two lines of work merge so easily: <strong>self-distillation is RL with \(\Delta_t\) as the advantage</strong>. A related setup, <a href="#ref-rltf">RL from Text Feedback</a> (Song et al.), studies the same middle ground between a scalar reward and a full demonstration, with feedback available during training but not at test time.</p>
+
+<h2>3. Why pure self-distillation is not enough</h2>
+<p>By spring 2026, several groups had found that a self-teacher on its own is unstable, and they explained why in different ways.</p>
+<h3>3.1 Information leakage (RLSD)</h3>
+<p><a href="#ref-rlsd">Yang et al.</a> argue that the OPSD objective is ill-posed. If \(R\) is the privileged information, the loss splits as</p>
+<p>\[\mathcal{L}_{\text{OPSD}} \;=\; \mathcal{L}^\ast \;+\; I(Y_t ; R \mid X, Y_{&lt;t}),\]</p>
+<p>and the mutual-information term does not depend on \(\theta\). The student cannot see \(R\), so it can never match a teacher that does. Per-sample gradients carry a zero-mean noise term whose variance grows with that mutual information. In their analysis, an optimizer that follows this noise along its path learns a shortcut from the question to the hidden answer. Their evidence: the trained model starts appealing to "the reference solution" it never saw, and validation accuracy peaks after 10–20 steps and then declines.</p>
+<h3>3.2 Style drift (RLCSD)</h3>
+<p><a href="#ref-rlcsd">Pan et al.</a> find that most of the gap falls on <em>style</em> tokens, not task-relevant ones. A model given the answer writes shorter, more direct outputs, so \(\Delta_t\) mostly rewards brevity. They call this <em>privilege-induced style drift</em>. Their fix is contrastive: compare the gap under a correct hint with the gap under a <em>wrong</em> hint. Any shift both hints cause is style, and it cancels.</p>
+<h3>3.3 Does it work at all?</h3>
+<p>The most useful skeptical paper is <a href="#ref-doessd">Adhinarta et al.</a> (October 2026). They re-ran SDPO and OPSD on code, science, tool use and math, using Qwen3 1.7B–14B and OLMo-3-7B. They report that the gains often do not generalize to unseen problems. Most of the improvement comes from overfitting or from transferring reasoning the model already had, not from using the privileged information. They also find that self-distillation gradients are only weakly aligned with the true reward gradient. Any paper in this area should be read with that result in mind.</p>
+<h3>3.4 The multi-turn agent case (SDAR)</h3>
+<p>Agents make all of this worse. <a href="#ref-sdar">SDAR</a> (Lu et al.) names two problems:</p>
+<ol>
+<li><strong>Multi-turn OPSD instability.</strong> Once the student drifts away from the trajectories the teacher would support, per-token supervision becomes unreliable. Errors compound across turns, per-turn KL surges, and task performance falls.</li>
+<li><strong>Asymmetric trust in privileged guidance.</strong> In agents, the privileged context is usually a <em>retrieved skill</em> rather than a ground-truth answer. A positive gap (the skill-informed self endorses the token) is reliable. A negative gap might be a real correction. It might also come from a badly retrieved skill, a skill the model failed to use, or drift. In their preliminary study, more than 50% of tokens had a negative gap. Penalizing all of them blindly destabilizes training.</li>
+</ol>
+<p><a href="#ref-skillsd">Skill-SD</a> reports the same symptom from another direction: naively adding OPSD to RL often collapses in the middle of training. Its off-policy, teacher-generated variants were the worst.</p>
+
+<h2>4. The recipe: verifier sets the direction, teacher sets the magnitude</h2>
+<p>Almost every combined method fits one template. Each token gets a per-token advantage</p>
+<p>\[\hat A_t \;=\; \underbrace{A \cdot \phi(\Delta_t)}_{\text{reshape the RL signal}} \;+\; \lambda\,\underbrace{\psi(\Delta_t)}_{\text{auxiliary distillation}}\]</p>
+<p>where \(A\) is the usual group-relative outcome advantage. Pure GRPO is \(\phi = 1, \psi = 0\). Pure self-distillation ignores \(A\) and sets \(\psi(\Delta) = \Delta\). The papers differ in which term they use and how they keep \(\Delta_t\) from doing harm. (This decomposition is my own summary, not a formula from any one paper.)</p>
+
+<h3>4.1 Multiplicative: RLSD</h3>
+<p><a href="#ref-rlsd">RLSD</a> leaves the direction entirely to the environment. The teacher only rescales tokens within a trajectory:</p>
+<p>\[w_t \;=\; \exp\!\big(\operatorname{sign}(A)\cdot \Delta_t\big) \;=\; \left(\frac{P_T(y_t)}{P_S(y_t)}\right)^{\operatorname{sign}(A)}\]</p>
+<p>The weight is clipped and multiplied into the advantage. In a successful rollout, tokens the teacher endorses get a larger push up. In a failed rollout the ratio flips, so tokens the teacher <em>rejects</em> get a larger push down. A token never changes sign because of the teacher, which removes the leakage path from §3.1. The experiments use multimodal reasoning (Qwen3-VL-8B-Instruct) and report a 4.69-point gain over the base model, with better stability than OPSD and SDPO.</p>
+
+<h3>4.2 Additive and gated: SDAR</h3>
+<p><a href="#ref-sdar">SDAR</a> keeps GRPO as the backbone and adds OPSD as an auxiliary loss with a smooth, detached gate on each token:</p>
+<p>\[g_t = \sigma(\beta\,\Delta_t), \qquad \mathcal{L}(\theta) = \mathcal{L}_{\text{GRPO}}(\theta) + \lambda\,\mathcal{L}_{\text{SDAR}}(\theta)\]</p>
+<p>The distillation term at token \(t\) is weighted by \(g_t\) and averaged over response tokens. Tokens with a large positive gap get nearly full distillation weight. Negative-gap "rejections" are <em>softly attenuated</em>, not trusted. This is the asymmetric-trust fix. The privileged context is a skill retrieved from a skill bank during training only; the inference prompt has no skill.</p>
+<ul>
+<li>\(\beta\) is the gate sharpness. \(\beta = 0\) gives uniform distillation and brings back the OPSD instability. A very large \(\beta\) turns the gate into a hard on/off switch. They use \(\beta = 5\).</li>
+<li>\(\lambda\) is small (0.01). At 0.1, performance drops sharply.</li>
+</ul>
+<div class="table-scroll"><table>
+<thead><tr><th>Qwen2.5-7B-Instruct</th><th>GRPO</th><th>SDAR</th></tr></thead>
+<tbody>
+<tr><td>ALFWorld success</td><td>81.2</td><td>85.9</td></tr>
+<tr><td>Search-QA accuracy</td><td>42.0</td><td>49.0</td></tr>
+<tr><td>WebShop score</td><td>80.9</td><td>89.4</td></tr>
+<tr><td>WebShop accuracy</td><td>72.6</td><td>82.8</td></tr>
+</tbody></table></div>
+<p>(The abstract's "+9.4% on ALFWorld" is the 3B result, 75.0 &rarr; 84.4. At 7B the gain is +4.7.) Naive GRPO+OPSD is unstable, especially on Qwen3-1.7B, and SDAR avoids that.</p>
+
+<h3>4.3 Additive with a corrected KL: Skill-SD</h3>
+<p><a href="#ref-skillsd">Skill-SD</a> (Wang et al.) changes <em>where the skills come from</em>. Completed trajectories are summarized into short natural-language skills: what worked, what went wrong, and the workflow to follow. These condition only the teacher. The teacher is re-synchronized to the current student at every iteration, so the privileged signal improves along with the policy. The distillation loss is a sampled-token reverse KL using the \(k_3\) estimator, with an importance weight:</p>
+<p>\[\ell_t = \log\pi^{\text{stu}}_\theta(y_t\mid\cdot) - \log\pi^{\text{tea}}_{\bar\theta}(y_t \mid \cdot, S(x)), \qquad \mathcal{L}_{\text{SDL}} = \frac{1}{N}\sum_{i,t} \rho_{i,t}\,\big(e^{-\ell_t} - 1 + \ell_t\big)\]</p>
+<p>Here \(\rho = \pi_\theta / \operatorname{sg}(\pi_{\theta_{\text{old}}})\). Differentiating raw \(k_3\) gives a biased gradient. The \(\rho\) weight corrects it, which is what they mean by "gradient-correct". The total loss is \(\mathcal{L}_{\text{GRPO}} + \lambda\mathcal{L}_{\text{SDL}}\). With Qwen3-4B-Instruct-2507, they reach 64.9% on AppWorld and 62.5% on Sokoban, which is +14.0 and +10.9 over vanilla GRPO. Pure OPD without rewards does far worse.</p>
+<p><a href="#ref-sdpg">SDPG</a> (Liu et al.) is the cleanest version of the additive idea: a GRPO advantage, an exact full-vocabulary reverse-KL self-distillation term, and a reference KL, all in one objective.</p>
+
+<h3>4.4 Distillation as an extra advantage term: OPID, SEED, BCSD, ToolOPD</h3>
+<p>A cluster of agent papers from mid to late 2026 re-scores the <em>same</em> sampled action under the plain context and a skill-augmented context. They turn the log-probability shift into a token-level advantage that is added to (or rescales) the outcome advantage:</p>
+<ul>
+<li><a href="#ref-opid">OPID</a> extracts hierarchical hindsight skills from the policy's own trajectories. Episode-level skills cover the overall workflow. Step-level skills cover critical decisions and are used first when a critical step is detected.</li>
+<li><a href="#ref-seed">SEED</a> makes the <em>policy itself</em> the skill analyzer, so skill extraction and acting improve together.</li>
+<li><a href="#ref-bcsd">BCSD</a> scores each trajectory under two views: an augmented view with a meta-skill and a reduced view with only the task-specific skill. The two signals are combined to rescale the RL advantage.</li>
+<li><a href="#ref-toolopd">ToolOPD</a> shows that credit in tool-use trajectories is concentrated on a few critical actions. It makes the distillation weight outcome-aware: it keeps teacher signals that support successes or suppress failures and drops the conflicting ones.</li>
+</ul>
+
+<h3>4.5 Scheduling and selection: RELAY, AHEAD, LEAD</h3>
+<ul>
+<li><a href="#ref-relay">RELAY</a> (rubric-based RL) sees the teacher's benefit plateau early. It distills only on selected rollouts and <em>retires the teacher</em> when the distillation loss plateaus, then continues with GRPO alone. Removing the teacher beat keeping, weakening or refreshing it.</li>
+<li><a href="#ref-ahead">AHEAD</a> applies different supervision to different steps. The teacher sees environment feedback on every step and additionally gets corrective hints on error steps only. At 7B this gives +13.3 on ALFWorld and +11.0 on WebShop over GRPO.</li>
+<li><a href="#ref-lead">LEAD</a> builds "lookahead" teachers by running virtual RL updates on other rollouts first. It modulates the GRPO advantage by how much the RL and distillation signals agree.</li>
+</ul>
+
+<div class="take">
+<span class="take-label">My take</span>
+<p>The privileged teacher is best understood as a <em>credit-assignment</em> device, not a source of new knowledge. The sign belongs to the verifier because only the verifier is grounded. What \(\Delta_t\) adds is a learned guess at <em>which</em> tokens caused the outcome, and that guess is trustworthy exactly where the informed and uninformed selves agree on the direction. SDAR's gate, RLSD's sign-matched weight, ToolOPD's outcome-aware filter and LEAD's agreement modulation all encode that rule. Seen this way, the Adhinarta et al. result is not surprising: if the teacher is only redistributing credit, it should speed up learning what the verifier already rewards. It should not let the model learn what the verifier cannot reach. For that you still need <a href="exploration-in-rl-for-llms.html">privileged exploration</a>, which puts the guidance into the <em>rollout</em>, as POPE does, rather than into the loss.</p>
+</div>
+
+<h2>5. What should the privileged context be?</h2>
+<p>Most of the variety in this area comes from the choice of \(c^+\):</p>
+<div class="table-scroll"><table>
+<thead><tr><th>Privileged context</th><th>Examples</th><th>Trade-off</th></tr></thead>
+<tbody>
+<tr><td>Reference answer</td><td><a href="#ref-opsd">OPSD</a>, <a href="#ref-rlsd">RLSD</a>, <a href="#ref-rlcsd">RLCSD</a></td><td>Most informative, highest risk of leakage and style drift</td></tr>
+<tr><td>Environment / text feedback</td><td><a href="#ref-sdpo">SDPO</a>, <a href="#ref-rltf">RLTF</a>, <a href="#ref-ahead">AHEAD</a></td><td>Grounded, often available for free in code and agents</td></tr>
+<tr><td>Retrieved or generated skills</td><td><a href="#ref-sdar">SDAR</a>, <a href="#ref-skillsd">Skill-SD</a>, <a href="#ref-sgsd">SGSD</a>, <a href="#ref-opid">OPID</a>, <a href="#ref-seed">SEED</a></td><td>Reusable and scalable but noisy, which is why gating is needed</td></tr>
+<tr><td>Behavioral traits</td><td><a href="#ref-tau">&tau;-OPSD</a></td><td>No answer leakage; reference answers are used only for verification</td></tr>
+<tr><td>The model's own future checkpoint</td><td><a href="#ref-temporal">Temporal self-distillation</a></td><td>A "near-future" teacher transfers better than a far-future one</td></tr>
+<tr><td>Hidden states, not token probabilities</td><td><a href="#ref-prop">PR-OPD</a></td><td>A skill raised WebShop success from 42.2% to 56.2%, yet changed the probabilities of fewer than a quarter of sampled tokens, while changing hidden states for over 80% of them. Align representations instead.</td></tr>
+</tbody></table></div>
+<p><a href="#ref-sgsd">SGSD</a> (skill-conditioned gated self-distillation) treats each retrieved skill as a <em>hypothesis</em> the verifier checks. Several skill-conditioned teachers score the same rollout. A teacher that supports a success or suppresses a failure gives positive supervision. A teacher that takes the opposite stance is reversed. <a href="#ref-pieff">Zou et al.</a> ask which privileged context to use at all. Across 16 configurations on three agent benchmarks, information-dense trajectories and stronger generators help most. A KL-based metric computed before training predicts which privileged context will work better than its apparent utility does.</p>
+
+<h2>6. The offline cousin: information asymmetry without a distillation loss</h2>
+<p>Training-only privileged information can also be used to generate data instead of as a loss. <a href="#ref-sml">Social Meta-Learning</a> (Cook et al., Google DeepMind) trains a student to learn from a teacher in simulated pedagogical dialogues. The teacher holds private knowledge: the ground-truth solution for math, or test outputs for code. Two pieces fit the theme here:</p>
+<ul>
+<li><strong>Offline RL as filtered SFT.</strong> For each prompt \(x_i\), the student generates candidates \(y_{i,k}\), a verifier scores them, and only successes are kept: \(\mathcal{D}_{\text{train}} = \{(x_i, y_{i,k}) \mid R(x_i, y_{i,k}) = 1\}\). They then fine-tune on the student's turns in those dialogues. This is rejection-sampling fine-tuning; they use it as the simple baseline and find that online RL (GRPO) helps much more.</li>
+<li><strong>Q-priming.</strong> Social meta-learning by itself does not teach the model to <em>ask questions</em>. So, before RL, an SFT stage injects questions into dialogues. When a student turn is wrong, it is replaced by a generated question with probability \(P_Q(t) = 0.75^{t}\,\mathbb{1}[R(s_t,a_t)=0]\). Questions are therefore most common early in the conversation. To make the questions informative, they are generated by showing the student its failed attempt <em>and the teacher's private knowledge</em>: the information asymmetry again. The motivation comes from <a href="#ref-gandhi">Gandhi et al.</a>: models that already show certain cognitive behaviors improve more from later RL.</li>
+</ul>
+<p>The result: models trained with social meta-learning use feedback better across domains (math to code and back), and on underspecified tasks they ask for missing information instead of guessing early. Q-priming is the offline counterpart of OPSD. The privileged context shapes the data the student imitates, instead of shaping a per-token target.</p>
+
+<h2>7. Open problems</h2>
+<ol>
+<li><strong>Does it generalize?</strong> The <a href="#ref-doessd">skeptical replication</a> has not been answered with strong out-of-distribution results. Most agent papers evaluate on ALFWorld, WebShop and Search-QA, which are close to their training distributions.</li>
+<li><strong>Teacher drift and synchronization.</strong> OPSD freezes the teacher at the initial policy. Skill-SD syncs it every step. RELAY retires it. Temporal self-distillation picks a near-future checkpoint. There is no theory yet for choosing among these.</li>
+<li><strong>Token-level vs representation-level.</strong> PR-OPD suggests that the token-probability channel misses most of what the privileged context changes inside the model.</li>
+<li><strong>Selecting privileged context automatically.</strong> Choosing which skill or hint to give the teacher is a curriculum problem. This is where I think <a href="unsupervised-environment-design.html">unsupervised environment design</a> applies: a regret-driven teacher that proposes the privileged context the student currently learns the most from.</li>
+</ol>
+<div class="take">
+<span class="take-label">My take</span>
+<p>In multi-turn agents, the most promising direction is skills the model writes from its own hindsight (Skill-SD, SEED, OPID), because the privileged context then evolves with the policy instead of going stale. This connects to <a href="meta-reinforcement-learning.html">meta-RL</a>: an agent that writes a hindsight skill and is then distilled toward the behavior that skill induces is moving knowledge from in-context to parametric, one episode at a time. That is the interleaved in-context/parametric learning loop I am interested in for follow-up work after <a href="../#now">HExA</a>.</p>
+</div>
+<p>For a broader map of the area, the <a href="#ref-survey">survey of on-policy distillation</a> by Song and Zheng covers the teacher-information and policy-update design space this post draws on.</p>
+
+            <h2>References</h2>
+            <ol class="references">
+              <li id="ref-sdar">
+                Z. Lu, Z. Yao, Z. Han, Z.-H. Wang, et al.
+                <a href="https://arxiv.org/abs/2605.15155" target="_blank" rel="noreferrer">Self-Distilled Agentic Reinforcement Learning</a>.
+                arXiv:2605.15155, 2026.
+              </li>
+              <li id="ref-skillsd">
+                H. Wang, G. Wang, H. Xiao, Y. Zhou, et al.
+                <a href="https://arxiv.org/abs/2604.10674" target="_blank" rel="noreferrer">Skill-SD: Skill-Conditioned Self-Distillation for Multi-turn LLM Agents</a>.
+                arXiv:2604.10674, 2026.
+              </li>
+              <li id="ref-rlsd">
+                C. Yang, C. Qin, Q. Si, M. Chen, et al.
+                <a href="https://arxiv.org/abs/2604.03128" target="_blank" rel="noreferrer">Self-Distilled RLVR</a>.
+                arXiv:2604.03128, 2026.
+              </li>
+              <li id="ref-gkd">
+                R. Agarwal, N. Vieillard, Y. Zhou, P. Stanczyk, et al.
+                <a href="https://arxiv.org/abs/2306.13649" target="_blank" rel="noreferrer">On-Policy Distillation of Language Models: Learning from Self-Generated Mistakes</a>.
+                arXiv:2306.13649, 2023.
+              </li>
+              <li id="ref-tml">
+                Thinking Machines Lab.
+                <a href="https://thinkingmachines.ai/blog/on-policy-distillation/" target="_blank" rel="noreferrer">On-Policy Distillation</a>.
+                Blog post, 2025.
+              </li>
+              <li id="ref-opsd">
+                S. Zhao, Z. Xie, M. Liu, J. Huang, G. Pang.
+                <a href="https://arxiv.org/abs/2601.18734" target="_blank" rel="noreferrer">Self-Distilled Reasoner: On-Policy Self-Distillation for Large Language Models</a>.
+                arXiv:2601.18734, 2026.
+              </li>
+              <li id="ref-sdpo">
+                J. Hübotter, F. Lübeck, L. Behric, A. Baumann, M. Bagatella, et al.
+                <a href="https://arxiv.org/abs/2601.20802" target="_blank" rel="noreferrer">Reinforcement Learning via Self-Distillation</a>.
+                arXiv:2601.20802, 2026.
+              </li>
+              <li id="ref-sdft">
+                I. Shenfeld, M. Damani, J. Hübotter, P. Agrawal.
+                <a href="https://arxiv.org/abs/2601.19897" target="_blank" rel="noreferrer">Self-Distillation Enables Continual Learning</a>.
+                arXiv:2601.19897, 2026.
+              </li>
+              <li id="ref-rltf">
+                Y. Song, L. Chen, F. Tajwar, R. Munos, D. Pathak.
+                <a href="https://arxiv.org/abs/2602.02482" target="_blank" rel="noreferrer">Expanding the Capabilities of Reinforcement Learning via Text Feedback</a>.
+                arXiv:2602.02482, 2026.
+              </li>
+              <li id="ref-rlcsd">
+                L. Pan, S. Tao, Y. Zhai, L. Zhang, et al.
+                <a href="https://arxiv.org/abs/2606.11709" target="_blank" rel="noreferrer">RLCSD: Reinforcement Learning with Contrastive On-Policy Self-Distillation</a>.
+                arXiv:2606.11709, 2026.
+              </li>
+              <li id="ref-doessd">
+                J. K. Adhinarta, R. Wu, A. Sharma, A. Balakrishnan, et al.
+                <a href="https://arxiv.org/abs/2610.18613" target="_blank" rel="noreferrer">Does self-distillation improve reasoning?</a>.
+                arXiv:2610.18613, 2026.
+              </li>
+              <li id="ref-sdpg">
+                Y. Liu, S. Zhang, Y. Zhang, Q. Gu.
+                <a href="https://arxiv.org/abs/2606.04036" target="_blank" rel="noreferrer">Self-Distilled Policy Gradient</a>.
+                arXiv:2606.04036, 2026.
+              </li>
+              <li id="ref-opid">
+                S. Yang, J. Wu, Z. Lu, Y. Shen, et al.
+                <a href="https://arxiv.org/abs/2606.26790" target="_blank" rel="noreferrer">OPID: On-Policy Skill Distillation for Agentic Reinforcement Learning</a>.
+                arXiv:2606.26790, 2026.
+              </li>
+              <li id="ref-seed">
+                J. Wu, S. Yang, Z. Lu, F. Zhang, et al.
+                <a href="https://arxiv.org/abs/2607.14777" target="_blank" rel="noreferrer">SEED: Self-Evolving On-Policy Distillation for Agentic Reinforcement Learning</a>.
+                arXiv:2607.14777, 2026.
+              </li>
+              <li id="ref-bcsd">
+                T. Pan, Y. Li, H. Wang, L. Jin, et al.
+                <a href="https://arxiv.org/abs/2608.09555" target="_blank" rel="noreferrer">Bidirectional Context Self-Distillation for Reinforcement Learning of Skill-Based LLM Agents</a>.
+                arXiv:2608.09555, 2026.
+              </li>
+              <li id="ref-toolopd">
+                C. Zhao, L. Tang, Y. Wang, J. Zhao, et al.
+                <a href="https://arxiv.org/abs/2610.25693" target="_blank" rel="noreferrer">ToolOPD: Credit-Aware On-Policy Distillation for Tool-Use Agents</a>.
+                arXiv:2610.25693, 2026.
+              </li>
+              <li id="ref-relay">
+                K. Zheng, X. Sun, Y. Cao, S. Li, et al.
+                <a href="https://arxiv.org/abs/2610.17623" target="_blank" rel="noreferrer">RELAY: Selective Self-Distillation with Adaptive Hand-off for Rubric-Based Reinforcement Learning</a>.
+                arXiv:2610.17623, 2026.
+              </li>
+              <li id="ref-ahead">
+                X. Jin, D. Wang, V. Lingam, V. Kumar.
+                <a href="https://arxiv.org/abs/2608.24114" target="_blank" rel="noreferrer">AHEAD: Adaptive Hindsight with Environment-Augmented Distillation for Agentic RL</a>.
+                arXiv:2608.24114, 2026.
+              </li>
+              <li id="ref-lead">
+                Z. Zhai, M. Chen.
+                <a href="https://arxiv.org/abs/2610.18256" target="_blank" rel="noreferrer">Teach Me After You Learn It: Lookahead Self-Distillation for RLVR</a>.
+                arXiv:2610.18256, 2026.
+              </li>
+              <li id="ref-sgsd">
+                J. Huang, X. Chen, X. Luo, Y. Dai, et al.
+                <a href="https://arxiv.org/abs/2605.28791" target="_blank" rel="noreferrer">Skill-Conditioned Gated Self-Distillation for LLM Reasoning</a>.
+                arXiv:2605.28791, 2026.
+              </li>
+              <li id="ref-tau">
+                F. Lin, Y. Xu, Y. Ye, M. Wu, T. Xie.
+                <a href="https://arxiv.org/abs/2611.35669" target="_blank" rel="noreferrer">Behavioral Traits as Privileged Supervision for Self-Distilled Reasoning</a>.
+                arXiv:2611.35669, 2026.
+              </li>
+              <li id="ref-temporal">
+                C. Qin, C. Yang, Q. Si, N. Gu, et al.
+                <a href="https://arxiv.org/abs/2604.20733" target="_blank" rel="noreferrer">Learning from the Near Future: Temporal Self-Distillation for RLVR</a>.
+                arXiv:2604.20733, 2026.
+              </li>
+              <li id="ref-prop">
+                M. Li, J. Yang, Z. Fang, J. Zhu, et al.
+                <a href="https://arxiv.org/abs/2609.36642" target="_blank" rel="noreferrer">PR-OPD: Privileged Representation On-policy Self-Distillation for Agentic Reinforcement Learning</a>.
+                arXiv:2609.36642, 2026.
+              </li>
+              <li id="ref-pieff">
+                K. Zou, E. Penaloza, M. Rezaei, A. Gunjal, et al.
+                <a href="https://arxiv.org/abs/2610.22512" target="_blank" rel="noreferrer">Predicting Privileged Information Effectiveness for On-Policy Self-Distillation</a>.
+                arXiv:2610.22512, 2026.
+              </li>
+              <li id="ref-sml">
+                J. Cook, D. Antognini, M. Klissarov, C. Musat, et al.
+                <a href="https://arxiv.org/abs/2602.16488" target="_blank" rel="noreferrer">Learning to Learn from Language Feedback with Social Meta-Learning</a>.
+                arXiv:2602.16488, 2026.
+              </li>
+              <li id="ref-gandhi">
+                K. Gandhi, A. Chakravarthy, A. Singh, N. Lile, N. D. Goodman.
+                <a href="https://arxiv.org/abs/2503.01307" target="_blank" rel="noreferrer">Cognitive Behaviors that Enable Self-Improving Reasoners, or, Four Habits of Highly Effective STaRs</a>.
+                arXiv:2503.01307, 2025.
+              </li>
+              <li id="ref-survey">
+                M. Song, M. Zheng.
+                <a href="https://arxiv.org/abs/2604.00626" target="_blank" rel="noreferrer">A Survey of On-Policy Distillation for Large Language Models</a>.
+                arXiv:2604.00626, 2026.
+              </li>
+            </ol>
+          </div>
+        </article>
+      </div>
+    </main>
+
+    <footer class="footer">
+      <div class="wrap">
+        <p>&copy; <span id="year"></span> Utsav Dhanuka. Amherst, Massachusetts.</p>
+      </div>
+    </footer>
+
+    <script src="../script.js"></script>
+  </body>
+</html>
