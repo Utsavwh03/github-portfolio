@@ -94,22 +94,55 @@
 <p>which is just \(\Delta_t\) with feedback as the privileged context, plugged in where GRPO uses a constant sequence-level advantage. OPSD has the same sampled-token variant (its Eq. 9). This is why the two lines of work merge so easily: <strong>self-distillation is RL with \(\Delta_t\) as the advantage</strong>. A related setup, <a href="#ref-rltf">RL from Text Feedback</a> (Song et al.), studies the same middle ground between a scalar reward and a full demonstration, with feedback available during training but not at test time.</p>
 
 <h2>3. Why pure self-distillation is not enough</h2>
-<p>By spring 2026, several groups had found that a self-teacher on its own is unstable, and they explained why in different ways.</p>
-<h3>3.1 Information leakage (RLSD)</h3>
-<p><a href="#ref-rlsd">Yang et al.</a> argue that the OPSD objective is ill-posed. If \(R\) is the privileged information, the loss splits as</p>
-<p>\[\mathcal{L}_{\text{OPSD}} \;=\; \mathcal{L}^\ast \;+\; I(Y_t ; R \mid X, Y_{&lt;t}),\]</p>
-<p>and the mutual-information term does not depend on \(\theta\). The student cannot see \(R\), so it can never match a teacher that does. Per-sample gradients carry a zero-mean noise term whose variance grows with that mutual information. In their analysis, an optimizer that follows this noise along its path learns a shortcut from the question to the hidden answer. Their evidence: the trained model starts appealing to "the reference solution" it never saw, and validation accuracy peaks after 10–20 steps and then declines.</p>
-<h3>3.2 Style drift (RLCSD)</h3>
-<p><a href="#ref-rlcsd">Pan et al.</a> find that most of the gap falls on <em>style</em> tokens, not task-relevant ones. A model given the answer writes shorter, more direct outputs, so \(\Delta_t\) mostly rewards brevity. They call this <em>privilege-induced style drift</em>. Their fix is contrastive: compare the gap under a correct hint with the gap under a <em>wrong</em> hint. Any shift both hints cause is style, and it cancels.</p>
+<p>Self-distillation's appeal is that the teacher costs nothing: it is the same model with a better view of the problem. But "the same model with a better view" differs from the student in two ways. It <strong>knows something the student cannot know</strong> (the answer), and it <strong>writes in a different voice</strong> (the voice of someone who has already seen the solution). Each difference causes its own failure, even in the easiest case of single-turn math with a perfect reference solution. Multi-turn agents then add two more. We take them in order.</p>
+<p>One running example will help. The question \(x\) asks for the smallest \(n\) with some property. The reference solution \(r\) ends in \(n = 42\). The student has worked for a while and is about to write the next token after "So \(n\) must be".</p>
+
+<h3>3.1 The teacher knows the answer: information leakage</h3>
+<p>At that point, the teacher has read the reference and puts, say, 0.9 probability on "42". The student honestly does not know yet and spreads its probability over 41, 42, 43 and "let me check". OPSD asks the student to match the teacher, so the student is pushed to write "42" <em>without the reasoning that would justify it</em>. The teacher's confidence came from the answer key, not from the work on the page.</p>
+<p><a href="#ref-rlsd">Yang et al. (RLSD)</a> make this precise. Ask what the <em>best possible</em> student could do. It cannot see \(r\), so the most it can do is match the teacher averaged over every reference consistent with what it can see, \(\bar P_T(y_t) = \mathbb{E}_r\big[P_T(y_t \mid x, r, y_{&lt;t})\big]\). Their Theorem 1 splits the OPSD loss (forward KL) into two parts:</p>
+<p>\[\mathcal{L}_{\text{OPSD}} \;=\; \underbrace{\mathbb{E}_x\, D_{\mathrm{KL}}\big(\bar P_T \,\|\, P_S\big)}_{\mathcal{L}^\ast:\ \text{distance to the best achievable student}} \;+\; \underbrace{I(Y_t ; R \mid X, Y_{&lt;t})}_{\text{how much the next token depends on the hidden answer}}\]</p>
+<p>The first term is what training should reduce. The second is the mutual information between the next token and the answer. It does not depend on \(\theta\), so no student can remove it. The loss therefore has a floor it can never get below, and in practice the on-policy KL under OPSD drops for a few steps and then levels off near its starting value. Under ordinary OPD with a separate teacher, it keeps falling.</p>
+<p>A floor alone would be harmless. The damage comes through the gradient. For one training example with reference \(r\), the gradient splits as</p>
+<p>\[g(\theta; r) \;=\; \underbrace{g^\ast(\theta)}_{\text{pull toward } \bar P_T} \;+\; \underbrace{\delta(\theta; r)}_{\text{pull toward this particular answer}}, \qquad \mathbb{E}_r[\delta] = 0.\]</p>
+<p>\(g^\ast\) is the useful signal. \(\delta\) is a pull toward whatever <em>this specific</em> reference says, and it grows with how much the teacher's prediction changes with \(r\). On average over references it is zero, so on paper it is just noise. In practice it does not average out. Each training question comes with the same reference every time, so every visit to \(x\) pushes in the same direction: toward "42". Optimizers like SGD and Adam apply updates one after another (the paper calls this path dependence), so those pushes add up. The model learns a shortcut from the question to its answer. That is leakage: answer content that reached the student through the teacher, not through reasoning.</p>
+<p>The symptoms are what you would expect:</p>
+<ul>
+<li>OPSD-trained models refer to a reference they were never shown, for example: <em>"But wait, the reference solution says 'No', which contradicts my calculation."</em></li>
+<li>The frequency of such leaks rises steadily during training.</li>
+<li>Validation accuracy peaks within the first 10–20 steps and then declines.</li>
+</ul>
+<p>The lesson: the teacher's knowledge is dangerous when it is used as a <strong>target</strong>. The student is asked to reproduce a distribution it cannot have.</p>
+
+<h3>3.2 The teacher writes differently: style drift</h3>
+<p>Suppose leakage were solved. A second problem appears in the tokens where the teacher and student disagree most. A model that has just read the solution has nothing left to explore. It writes "Therefore, \(n = 42\)." The student, solving the problem honestly, writes "Wait, let me check \(n = 41\) first." The largest gaps \(\Delta_t\) are not on the mathematical content. They are on the words that reveal which situation the writer is in.</p>
+<p><a href="#ref-rlcsd">Pan et al. (RLCSD)</a> measured this. They split tokens into <em>task</em> tokens (numbers, operators, math symbols) and <em>style</em> tokens (discourse markers and formatting such as "Wait", "Therefore" and line breaks). The average gap is 0.263 on style tokens versus 0.083 on task tokens, about three times larger, and the two distributions barely overlap. They call this <em>privilege-induced style drift</em>.</p>
+<p>Follow the consequence. If most of the distillation signal sits on style tokens, OPSD mainly teaches the student to <em>sound like someone who already knows the answer</em>. It drops "Wait", skips the check, and wraps up sooner. But those hesitations are exactly the verification and backtracking behaviors that make reasoning models work (<a href="#ref-gandhi">Gandhi et al.</a>). The student learns the confidence of the answer key without its correctness. Training curves show it: OPSD and SDPO responses shrink too early, entropy becomes unstable, and reward drops sharply at times. In RLCSD's experiments, plain OPSD falls <em>below</em> GRPO on every model they test.</p>
+<p>The fix is a neat control experiment. Show the teacher a <strong>wrong</strong> solution with the same "Reference Solution" framing (they use \(K = 4\) incorrect sibling rollouts for the same question). A wrong reference also makes the teacher terse and confident: it causes the style shift. But it does not support the correct content. Subtract the two:</p>
+<p>\[e_{\text{ctr},t} \;=\; \log \pi_T(y_t \mid x, y^\ast_{\text{correct}}, y_{&lt;t}) \;-\; \log \frac{1}{K}\sum_{k=1}^{K} \pi_T(y_t \mid x, y^\ast_{\text{wrong},k}, y_{&lt;t})\]</p>
+<p>The student's own term cancels, and so does any shift that <em>both</em> references cause (the style). What remains is credit for tokens that only the correct solution supports. On "Therefore", the two teachers agree and the signal is near zero. On "42", only the correct teacher is confident, so the signal is large.</p>
+<p>RLCSD then does not distill this signal directly. It uses it to nudge the GRPO advantage, clamped so that it can never flip the advantage's sign. Removing that anchoring to the outcome advantage costs 2.7 points on math and 5.8 on logic puzzles. With Qwen3-1.7B on Knights-and-Knaves logic puzzles, GRPO scores 53.1, OPSD 50.3 and RLCSD 60.5. The math gains are smaller (55.1 / 52.6 / 56.5).</p>
+
 <h3>3.3 Does it work at all?</h3>
-<p>The most useful skeptical paper is <a href="#ref-doessd">Adhinarta et al.</a> (October 2026). They re-ran SDPO and OPSD on code, science, tool use and math, using Qwen3 1.7B–14B and OLMo-3-7B. They report that the gains often do not generalize to unseen problems. Most of the improvement comes from overfitting or from transferring reasoning the model already had, not from using the privileged information. They also find that self-distillation gradients are only weakly aligned with the true reward gradient. Any paper in this area should be read with that result in mind.</p>
-<h3>3.4 The multi-turn agent case (SDAR)</h3>
-<p>Agents make all of this worse. <a href="#ref-sdar">SDAR</a> (Lu et al.) names two problems:</p>
+<p>Both failures show up in the most favorable setting: a perfect reference and a single turn. That raises a blunter question, which <a href="#ref-doessd">Adhinarta et al.</a> (October 2026) asked directly. They re-ran SDPO and OPSD on code, science, tool use and math, using Qwen3 1.7B–14B and OLMo-3-7B. The reported gains often did not generalize to unseen problems. Much of the improvement came from overfitting, which is the leakage of §3.1 seen from outside, or from re-expressing reasoning the model already had, rather than from using the privileged information. Self-distillation gradients were also only weakly aligned with the gradient of the actual reward. Every paper in this area should be read with that result in mind.</p>
+
+<h3>3.4 Agents make it worse: SDAR's two observations</h3>
+<p>Everything so far assumed a correct reference and a single response. Multi-turn agents remove both assumptions. <a href="#ref-sdar">SDAR</a> (Lu et al.) names the two problems that follow:</p>
 <ol>
-<li><strong>Multi-turn OPSD instability.</strong> Once the student drifts away from the trajectories the teacher would support, per-token supervision becomes unreliable. Errors compound across turns, per-turn KL surges, and task performance falls.</li>
-<li><strong>Asymmetric trust in privileged guidance.</strong> In agents, the privileged context is usually a <em>retrieved skill</em> rather than a ground-truth answer. A positive gap (the skill-informed self endorses the token) is reliable. A negative gap might be a real correction. It might also come from a badly retrieved skill, a skill the model failed to use, or drift. In their preliminary study, more than 50% of tokens had a negative gap. Penalizing all of them blindly destabilizes training.</li>
+<li><strong>Multi-turn OPSD instability.</strong> Every turn adds a new observation from the environment. Once the student drifts away from the trajectories the teacher would have taken, the teacher is scoring states it would never reach, and its per-token judgments become unreliable. Errors compound across turns, per-turn KL surges, and task performance falls.</li>
+<li><strong>Asymmetric trust in privileged guidance.</strong> In agents, the privileged context is usually a <em>retrieved skill</em> ("in kitchens, check the fridge first"), not a verified answer. A positive gap, where the skill-informed self endorses the token, is fairly reliable. A negative gap is ambiguous. It might be a real correction, or it might come from a badly retrieved skill, a skill the model failed to apply, or drift. In their preliminary study, more than half of all tokens had a negative gap. Penalizing all of them is a recipe for collapse.</li>
 </ol>
-<p><a href="#ref-skillsd">Skill-SD</a> reports the same symptom from another direction: naively adding OPSD to RL often collapses in the middle of training. Its off-policy, teacher-generated variants were the worst.</p>
+<p><a href="#ref-skillsd">Skill-SD</a> sees the same thing from another direction: naively adding OPSD to RL often collapses in the middle of training. The off-policy variants, where the teacher generates the trajectories, were the worst.</p>
+
+<h3>3.5 Putting it together</h3>
+<div class="table-scroll"><table>
+<thead><tr><th>Failure</th><th>Root cause</th><th>Symptom</th><th>What fixes it</th></tr></thead>
+<tbody>
+<tr><td>Information leakage</td><td>The teacher knows the answer, and the student is told to match it</td><td>Loss plateaus, model cites an unseen reference, validation peaks early</td><td>Use the teacher only to scale updates; let the verifier choose the direction (RLSD, §4.1)</td></tr>
+<tr><td>Style drift</td><td>The teacher writes like someone who has seen the solution</td><td>Shorter responses, lost self-checks, unstable entropy</td><td>Subtract a wrong-hint teacher to cancel style (RLCSD, above)</td></tr>
+<tr><td>Multi-turn instability</td><td>Teacher judgments go stale as the student drifts across turns</td><td>Per-turn KL surges, training collapses</td><td>Keep RL as the backbone and use a small, gated distillation term (SDAR, §4.2)</td></tr>
+<tr><td>Untrustworthy rejections</td><td>The privileged context (skills) is noisy</td><td>More than half of tokens penalized, instability</td><td>Trust positive gaps, softly down-weight negative ones (SDAR's gate)</td></tr>
+</tbody></table></div>
+<p>Each fix makes the same move: <strong>the teacher is never allowed to decide the sign of an update</strong>. That move organizes the rest of the field.</p>
 
 <h2>4. The recipe: verifier sets the direction, teacher sets the magnitude</h2>
 <p>Almost every combined method fits one template. Each token gets a per-token advantage</p>
@@ -119,7 +152,7 @@
 <h3>4.1 Multiplicative: RLSD</h3>
 <p><a href="#ref-rlsd">RLSD</a> leaves the direction entirely to the environment. The teacher only rescales tokens within a trajectory:</p>
 <p>\[w_t \;=\; \exp\!\big(\operatorname{sign}(A)\cdot \Delta_t\big) \;=\; \left(\frac{P_T(y_t)}{P_S(y_t)}\right)^{\operatorname{sign}(A)}\]</p>
-<p>The weight is clipped and multiplied into the advantage. In a successful rollout, tokens the teacher endorses get a larger push up. In a failed rollout the ratio flips, so tokens the teacher <em>rejects</em> get a larger push down. A token never changes sign because of the teacher, which removes the leakage path from §3.1. The experiments use multimodal reasoning (Qwen3-VL-8B-Instruct) and report a 4.69-point gain over the base model, with better stability than OPSD and SDPO.</p>
+<p>The weight is clipped to \([1-\epsilon_w, 1+\epsilon_w]\) (with \(\epsilon_w = 0.2\)) and multiplied into the advantage, \(\hat A_t = A\cdot\operatorname{clip}(w_t, 1-\epsilon_w, 1+\epsilon_w)\). In practice it is blended with the plain GRPO advantage through a coefficient \(\lambda\), which starts at 0.5 and decays to 0 over the first 50 steps. In a successful rollout, tokens the teacher endorses get a larger push up. In a failed rollout the ratio flips, so tokens the teacher <em>rejects</em> get a larger push down. A token never changes sign because of the teacher. Because the teacher is no longer a target, the student is never asked to match a distribution it cannot have, and the leakage path from §3.1 is closed. On five multimodal reasoning benchmarks with Qwen3-VL-8B-Instruct, the average is 56.18 for RLSD versus 53.86 for GRPO and 52.49 for OPSD (base model: 51.49). OPSD shows a late collapse; RLSD does not.</p>
 
 <h3>4.2 Additive and gated: SDAR</h3>
 <p><a href="#ref-sdar">SDAR</a> keeps GRPO as the backbone and adds OPSD as an auxiliary loss with a smooth, detached gate on each token:</p>
@@ -253,6 +286,11 @@
                 <a href="https://arxiv.org/abs/2606.11709" target="_blank" rel="noreferrer">RLCSD: Reinforcement Learning with Contrastive On-Policy Self-Distillation</a>.
                 arXiv:2606.11709, 2026.
               </li>
+              <li id="ref-gandhi">
+                K. Gandhi, A. Chakravarthy, A. Singh, N. Lile, N. D. Goodman.
+                <a href="https://arxiv.org/abs/2503.01307" target="_blank" rel="noreferrer">Cognitive Behaviors that Enable Self-Improving Reasoners, or, Four Habits of Highly Effective STaRs</a>.
+                arXiv:2503.01307, 2025.
+              </li>
               <li id="ref-doessd">
                 J. K. Adhinarta, R. Wu, A. Sharma, A. Balakrishnan, et al.
                 <a href="https://arxiv.org/abs/2610.18613" target="_blank" rel="noreferrer">Does self-distillation improve reasoning?</a>.
@@ -327,11 +365,6 @@
                 J. Cook, D. Antognini, M. Klissarov, C. Musat, et al.
                 <a href="https://arxiv.org/abs/2602.16488" target="_blank" rel="noreferrer">Learning to Learn from Language Feedback with Social Meta-Learning</a>.
                 arXiv:2602.16488, 2026.
-              </li>
-              <li id="ref-gandhi">
-                K. Gandhi, A. Chakravarthy, A. Singh, N. Lile, N. D. Goodman.
-                <a href="https://arxiv.org/abs/2503.01307" target="_blank" rel="noreferrer">Cognitive Behaviors that Enable Self-Improving Reasoners, or, Four Habits of Highly Effective STaRs</a>.
-                arXiv:2503.01307, 2025.
               </li>
               <li id="ref-survey">
                 M. Song, M. Zheng.
